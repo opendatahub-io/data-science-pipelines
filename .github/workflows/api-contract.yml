@@ -50,14 +50,26 @@ jobs:
 
   openapi-contract:
     # OpenAPI compatibility check, one job per contract in .rhoai/contracts.yaml.
-    # Scope: the v2beta1 REST API only. v1beta1 documents, the merged
-    # kfp_api_single_file.swagger.json (Python SDK build input), and the
-    # no-paths definition documents are excluded there, with reasons.
+    # Scope: the v1beta1 and v2beta1 REST APIs (both are registered by the API
+    # server). The merged kfp_api_single_file.swagger.json (Python SDK build
+    # input) and the no-paths definition documents are excluded there, with
+    # reasons.
     needs: resolve-baseline
     strategy:
       fail-fast: false
       matrix:
         contract-id:
+          - v1beta1-auth
+          - v1beta1-experiment
+          - v1beta1-filter
+          - v1beta1-healthz
+          - v1beta1-job
+          - v1beta1-pipeline
+          - v1beta1-pipeline-upload
+          - v1beta1-report
+          - v1beta1-run
+          - v1beta1-task
+          - v1beta1-visualization
           - v2beta1-artifacts
           - v2beta1-auth
           - v2beta1-experiment
