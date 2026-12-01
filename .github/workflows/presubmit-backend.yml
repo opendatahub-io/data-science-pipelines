@@ -14,10 +14,21 @@ on:
       - stable
       - 'rhoai-*'
     paths:
+      - '.github/workflows/presubmit-backend.yml'
+      - '.github/actions/setup-go/**'
+      - '.github/resources/scripts/download-go-modules.sh'
+      - '.github/resources/scripts/helper-functions.sh'
+      - '.github/resources/scripts/docker-pull-with-retry.sh'
+      - 'go.mod'
+      - 'go.sum'
+      # RH-added modules not present upstream; not covered by kubeflow's list.
+      # The root module replaces kubeflow/pipelines/{api,kubernetes_platform}
+      # with these local directories, so any change in them is compiled into
+      # the backend tests — gate on the whole directories, not just manifests.
+      - 'api/**'
+      - 'kubernetes_platform/**'
       - 'backend/**'
       - 'test/presubmit-backend-test.sh'
-      - '!**/*.md'
-      - '!**/OWNERS'
 
 
 concurrency:
