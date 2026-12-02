@@ -125,6 +125,51 @@ func TestAutoMigrateCreatesTaskLogicalKeyUniqueIndex(t *testing.T) {
 	assert.True(t, db.Migrator().HasIndex(&model.Task{}, "idx_tasks_logical_key"))
 }
 
+func TestAutoMigrateDropsUnmappedTaskColumns(t *testing.T) {
+	db := getTestSQLite(t)
+
+	// Upgraded schema: leftovers are NOT NULL and have no default. LogicalKey
+	// is already present and must survive.
+	require.NoError(t, db.Exec(`
+CREATE TABLE tasks (
+  UUID TEXT NOT NULL PRIMARY KEY,
+  PodName TEXT NOT NULL,
+  MLMDExecutionID TEXT NOT NULL,
+  CreatedTimestamp INTEGER NOT NULL,
+  StartedTimestamp INTEGER NOT NULL DEFAULT 0,
+  FinishedTimestamp INTEGER NOT NULL DEFAULT 0,
+  PipelineName TEXT NOT NULL,
+  LogicalKey TEXT
+);`).Error)
+
+	require.NoError(t, autoMigrate(db))
+
+	for _, column := range unmappedTaskColumns {
+		exists, err := tasksColumnExists(db, column)
+		require.NoError(t, err)
+		assert.Falsef(t, exists, "tasks.%s should be dropped", column)
+	}
+	logicalKey, err := tasksColumnExists(db, "LogicalKey")
+	require.NoError(t, err)
+	assert.True(t, logicalKey)
+	assert.True(t, db.Migrator().HasIndex(&model.Task{}, "idx_tasks_logical_key"))
+
+	// CreateTask omits the dropped columns. This insert fails while any of them
+	// is still NOT NULL without a default.
+	require.NoError(t, db.Exec(`
+INSERT INTO tasks (UUID, Namespace, RunUUID, pods, CreatedAtInSec, Fingerprint, State, Type, TypeAttrs)
+VALUES ('task-1', 'ns', 'run-1', '[]', 1, 'fp', 1, 0, '{}')`).Error)
+
+	// A second startup on the migrated schema is a no-op.
+	require.NoError(t, autoMigrate(db))
+	podName, err := tasksColumnExists(db, "PodName")
+	require.NoError(t, err)
+	assert.False(t, podName)
+	logicalKey, err = tasksColumnExists(db, "LogicalKey")
+	require.NoError(t, err)
+	assert.True(t, logicalKey)
+}
+
 func TestAutoMigrateCreatesTaskUUIDRunUniqueIndex(t *testing.T) {
 	db := getTestSQLite(t)
 

@@ -774,6 +774,20 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 	return nil
 }
 
+// unmappedTaskColumns are tasks columns left by earlier schemas.
+// AutoMigrate adds columns the Task model is missing, and it does not drop
+// columns the model no longer maps. A leftover NOT NULL column with no
+// default rejects CreateTask. LogicalKey stays: the model still selects it.
+// PipelineName is included because this model no longer selects it.
+var unmappedTaskColumns = []string{
+	"PodName",
+	"MLMDExecutionID",
+	"CreatedTimestamp",
+	"StartedTimestamp",
+	"FinishedTimestamp",
+	"PipelineName",
+}
+
 // autoMigrate runs the standard reconciliation for non-legacy schemas:
 // it is used for first-time installs on >=2.15 and for upgrades between
 // >=2.15 versions. Legacy upgrades call this after cleanup/shrinks.
@@ -783,8 +797,63 @@ func autoMigrate(db *gorm.DB) error {
 	if err := db.AutoMigrate(model.AllModels()...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
 	}
+	if err := dropUnmappedTaskColumns(db); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// dropUnmappedTaskColumns removes tasks columns the current model does not
+// write. Missing columns are skipped so a fresh database is a no-op.
+// Raw DDL is used because these columns are no longer on the Task model, so
+// GORM's schema-based DropColumn does not see them.
+func dropUnmappedTaskColumns(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.Task{}) {
+		return nil
+	}
+	for _, column := range unmappedTaskColumns {
+		exists, err := tasksColumnExists(db, column)
+		if err != nil {
+			return fmt.Errorf("check tasks column %s: %w", column, err)
+		}
+		if !exists {
+			continue
+		}
+		glog.Infof("Dropping unmapped tasks column %s", column)
+		stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", quoteIdent(db, "tasks"), quoteIdent(db, column))
+		if err := db.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("drop unmapped tasks column %s: %w", column, err)
+		}
+	}
+	return nil
+}
+
+func tasksColumnExists(db *gorm.DB, column string) (bool, error) {
+	var count int64
+	var err error
+	switch db.Name() {
+	case "sqlite":
+		err = db.Raw(`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = ?`, column).Scan(&count).Error
+	case "mysql":
+		err = db.Raw(`
+SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'tasks' AND column_name = ?`, column).Scan(&count).Error
+	case "postgres":
+		err = db.Raw(`
+SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'tasks' AND column_name = ?`, column).Scan(&count).Error
+	default:
+		return db.Migrator().HasColumn(&model.Task{}, column), nil
+	}
+	return count > 0, err
+}
+
+func quoteIdent(db *gorm.DB, ident string) string {
+	if db.Name() == "mysql" {
+		return "`" + strings.ReplaceAll(ident, "`", "``") + "`"
+	}
+	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
 // getColumnLength returns the declared length for a column using GORM ColumnTypes.
