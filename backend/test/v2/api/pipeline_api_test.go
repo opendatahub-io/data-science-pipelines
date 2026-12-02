@@ -116,7 +116,7 @@ func eventuallyListPipelineVersions(
 
 // ################## POSITIVE TESTS ##################
 
-var _ = Describe("List Pipelines API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineList", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("List Pipelines API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineList", constants.APIServerTests, constants.FullRegression, constants.Tier2), func() {
 
 	Context("Basic List Operations >", func() {
 
@@ -542,18 +542,6 @@ var _ = Describe("List Pipelines API Tests >", Label(constants.POSITIVE, constan
 			}
 		})
 
-		It("Filter by pipeline_id IN with string_value should fail", Label(constants.NEGATIVE), func() {
-			pipelineDir := "valid"
-			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
-			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
-
-			filter := fmt.Sprintf(`{"predicates":[{"key":"pipeline_id","operation":"IN","string_value":"%s"}]}`, createdPipeline.PipelineID)
-			params := newListPipelinesParams()
-			params.Filter = &filter
-			_, _, _, err := pipelineClient.List(params)
-			Expect(err).To(HaveOccurred(), "IN filter with scalar string_value should be rejected")
-		})
-
 		It("Filter by pipeline_id IN with stringValues array", func() {
 			pipelineDir := "valid"
 			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
@@ -683,7 +671,23 @@ var _ = Describe("List Pipelines API Tests >", Label(constants.POSITIVE, constan
 	})
 })
 
-var _ = Describe("List Pipelines Versions API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionList", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("List Pipelines API Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineList", constants.APIServerTests, constants.FullRegression, constants.Tier3), func() {
+	Context("Filtering >", func() {
+		It("Filter by pipeline_id IN with string_value should fail", func() {
+			pipelineDir := "valid"
+			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
+			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
+
+			filter := fmt.Sprintf(`{"predicates":[{"key":"pipeline_id","operation":"IN","string_value":"%s"}]}`, createdPipeline.PipelineID)
+			params := newListPipelinesParams()
+			params.Filter = &filter
+			_, _, _, err := pipelineClient.List(params)
+			Expect(err).To(HaveOccurred(), "IN filter with scalar string_value should be rejected")
+		})
+	})
+})
+
+var _ = Describe("List Pipelines Versions API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionList", constants.APIServerTests, constants.FullRegression, constants.Tier2), func() {
 
 	Context("Basic List Operations >", func() {
 		It("When no pipeline versions exist", func() {
@@ -1085,25 +1089,6 @@ var _ = Describe("List Pipelines Versions API Tests >", Label(constants.POSITIVE
 			}
 		})
 
-		It("Filter by pipeline_version_id IN with string_value should fail", Label(constants.NEGATIVE), func() {
-			pipelineDir := "valid"
-			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
-			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
-
-			versions, _, _, err := pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
-				PipelineID: createdPipeline.PipelineID,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(len(versions)).To(BeNumerically(">=", 1))
-
-			filter := fmt.Sprintf(`{"predicates":[{"key":"pipeline_version_id","operation":"IN","string_value":"%s"}]}`, versions[0].PipelineVersionID)
-			_, _, _, err = pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
-				PipelineID: createdPipeline.PipelineID,
-				Filter:     &filter,
-			})
-			Expect(err).To(HaveOccurred(), "IN filter with scalar string_value should be rejected")
-		})
-
 		It("Filter by pipeline_version_id IN with stringValues array", func() {
 			pipelineDir := "valid"
 			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
@@ -1321,19 +1306,6 @@ var _ = Describe("List Pipelines Versions API Tests >", Label(constants.POSITIVE
 			Expect(versions).To(BeEmpty())
 		})
 
-		It("Filter by tag with non-EQUALS operation should fail", Label(constants.NEGATIVE), func() {
-			pipelineDir := "valid"
-			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
-			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
-
-			filter := `{"predicates":[{"key":"tags.env","operation":"NOT_EQUALS","string_value":"prod"}]}`
-			_, _, _, err := pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
-				PipelineID: createdPipeline.PipelineID,
-				Filter:     &filter,
-			})
-			Expect(err).To(HaveOccurred(), "Non-EQUALS operation on tag filter should fail")
-		})
-
 		It("Filter by tag combined with name filter", func() {
 			pipelineDir := "valid"
 			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
@@ -1364,7 +1336,45 @@ var _ = Describe("List Pipelines Versions API Tests >", Label(constants.POSITIVE
 	})
 })
 
-var _ = Describe("Create Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineCreate", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("List Pipeline Versions API Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineVersionList", constants.APIServerTests, constants.FullRegression, constants.Tier3), func() {
+	Context("Filtering >", func() {
+		It("Filter by pipeline_version_id IN with string_value should fail", func() {
+			pipelineDir := "valid"
+			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
+			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
+
+			versions, _, _, err := pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
+				PipelineID: createdPipeline.PipelineID,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(versions)).To(BeNumerically(">=", 1))
+
+			filter := fmt.Sprintf(`{"predicates":[{"key":"pipeline_version_id","operation":"IN","string_value":"%s"}]}`, versions[0].PipelineVersionID)
+			_, _, _, err = pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
+				PipelineID: createdPipeline.PipelineID,
+				Filter:     &filter,
+			})
+			Expect(err).To(HaveOccurred(), "IN filter with scalar string_value should be rejected")
+		})
+	})
+
+	Context("Filter by Tags >", func() {
+		It("Filter by tag with non-EQUALS operation should fail", func() {
+			pipelineDir := "valid"
+			pipelineSpecFilePath := filepath.Join(pipelineFilesRootDir, pipelineDir, helloWorldPipelineFileName)
+			createdPipeline := uploadPipelineAndVerify(pipelineSpecFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
+
+			filter := `{"predicates":[{"key":"tags.env","operation":"NOT_EQUALS","string_value":"prod"}]}`
+			_, _, _, err := pipelineClient.ListPipelineVersions(&pipeline_params.PipelineServiceListPipelineVersionsParams{
+				PipelineID: createdPipeline.PipelineID,
+				Filter:     &filter,
+			})
+			Expect(err).To(HaveOccurred(), "Non-EQUALS operation on tag filter should fail")
+		})
+	})
+})
+
+var _ = Describe("Create Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineCreate", constants.APIServerTests, constants.FullRegression, constants.Tier1), func() {
 
 	Context("Create a pipeline using '/pipelines' >", func() {
 		It("With just name", func() {
@@ -1547,7 +1557,7 @@ var _ = Describe("Create Pipeline API Tests >", Label(constants.POSITIVE, consta
 	})
 })
 
-var _ = Describe("Get Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineGet", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Get Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineGet", constants.APIServerTests, constants.FullRegression, constants.Tier1), func() {
 
 	Context("Get by ID '/pipelines/{pipeline_id}' >", func() {
 		It("With ID", func() {
@@ -1633,7 +1643,7 @@ var _ = Describe("Get Pipeline API Tests >", Label(constants.POSITIVE, constants
 	})
 })
 
-var _ = Describe("Get Pipeline Version API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionGet", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Get Pipeline Version API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionGet", constants.APIServerTests, constants.FullRegression, constants.Tier1), func() {
 
 	Context("Get by id '/pipelines/{pipeline_id}/versions/{pipeline_version_id}' >", func() {
 		It("With valid pipeline id and version id", func() {
@@ -1785,7 +1795,7 @@ var _ = Describe("Get Pipeline Version API Tests >", Label(constants.POSITIVE, c
 	})
 })
 
-var _ = Describe("Create Pipeline Version API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionCreate", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Create Pipeline Version API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionCreate", constants.APIServerTests, constants.FullRegression, constants.Tier1), func() {
 	Context("Create version via CreatePipelineVersion RPC '/pipelines/{pipeline_id}/versions' >", func() {
 		It("Create version with valid pipeline ID, pipeline version body including PipelineID", func() {
 			pipelineDir := "valid"
@@ -1885,7 +1895,7 @@ var _ = Describe("Create Pipeline Version API Tests >", Label(constants.POSITIVE
 	})
 })
 
-var _ = Describe("Delete Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineDelete", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Delete Pipeline API Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineDelete", constants.APIServerTests, constants.FullRegression, constants.Tier1), func() {
 
 	Context("Delete pipeline by ID '/pipelines/{pipeline_id}' >", func() {
 		It("Delete pipeline by ID that does not have any versions", func() {
@@ -2007,7 +2017,7 @@ var _ = Describe("Delete Pipeline API Tests >", Label(constants.POSITIVE, consta
 
 // ################## NEGATIVE TESTS ##################
 
-var _ = Describe("Verify Pipeline Negative Tests >", Label("Negative", constants.Pipeline, constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Verify Pipeline Negative Tests >", Label("Negative", constants.Pipeline, constants.APIServerTests, constants.FullRegression, constants.Tier3), func() {
 	Context("Create a pipeline with version using '/pipelines/create' >", func() {
 		It("With a valid pipeline and pipeline version name but invalid pipeline spec file", func() {
 			pipelineVersionName := testContext.Pipeline.PipelineGeneratedName + "-v1"
@@ -2312,7 +2322,7 @@ var _ = Describe("Verify Pipeline Negative Tests >", Label("Negative", constants
 
 // ################## PIPELINE UPDATE (WITH TAGS) TESTS ##################
 
-var _ = Describe("Update Pipeline - Positive Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineTags", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Update Pipeline - Positive Tests >", Label(constants.POSITIVE, constants.Pipeline, "PipelineTags", constants.APIServerTests, constants.FullRegression, constants.Tier2), func() {
 
 	Context("Update pipeline via PATCH '/pipelines/{pipeline_id}' >", func() {
 		It("Add tags to a pipeline that has no tags", func() {
@@ -2495,7 +2505,7 @@ var _ = Describe("Update Pipeline - Positive Tests >", Label(constants.POSITIVE,
 	})
 })
 
-var _ = Describe("Update Pipeline - Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineTags", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Update Pipeline - Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineTags", constants.APIServerTests, constants.FullRegression, constants.Tier3), func() {
 
 	Context("Update pipeline with invalid parameters >", func() {
 		It("Update tags for non-existing pipeline ID", func() {
@@ -2882,7 +2892,7 @@ var _ = Describe("Update Pipeline - Negative Tests >", Label(constants.NEGATIVE,
 	})
 })
 
-var _ = Describe("Update Pipeline Version >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionTags", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Update Pipeline Version >", Label(constants.POSITIVE, constants.Pipeline, "PipelineVersionTags", constants.APIServerTests, constants.FullRegression, constants.Tier2), func() {
 
 	Context("Update pipeline version tags via UpdatePipelineVersion >", func() {
 		It("Add tags to an existing pipeline version", func() {
@@ -2979,7 +2989,7 @@ var _ = Describe("Update Pipeline Version >", Label(constants.POSITIVE, constant
 	})
 })
 
-var _ = Describe("Update Pipeline Version - Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineVersionTags", constants.APIServerTests, constants.FullRegression), func() {
+var _ = Describe("Update Pipeline Version - Negative Tests >", Label(constants.NEGATIVE, constants.Pipeline, "PipelineVersionTags", constants.APIServerTests, constants.FullRegression, constants.Tier3), func() {
 
 	Context("Update pipeline version with invalid parameters >", func() {
 		It("Update tags with empty key on pipeline version should fail", func() {

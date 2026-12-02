@@ -131,11 +131,25 @@ func TestBuildTLSConfig(t *testing.T) {
 			wantCiphers:    2,
 		},
 		{
-			name:           "TLS 1.2 with insecure cipher accepted",
-			minVersion:     "VersionTLS12",
-			cipherSuites:   "TLS_RSA_WITH_RC4_128_SHA",
-			wantMinVersion: tls.VersionTLS12,
-			wantCiphers:    1,
+			name:         "TLS 1.2 with insecure cipher only is error (cannot serve HTTP/2)",
+			minVersion:   "VersionTLS12",
+			cipherSuites: "TLS_RSA_WITH_RC4_128_SHA",
+			wantErr:      true,
+			errContains:  "cannot serve HTTP/2",
+		},
+		{
+			name:         "TLS 1.2 with AES-256-GCM only is error (cannot serve HTTP/2)",
+			minVersion:   "VersionTLS12",
+			cipherSuites: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+			wantErr:      true,
+			errContains:  "cannot serve HTTP/2",
+		},
+		{
+			name:         "TLS 1.2 with ChaCha20 only is error (cannot serve HTTP/2)",
+			minVersion:   "VersionTLS12",
+			cipherSuites: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+			wantErr:      true,
+			errContains:  "cannot serve HTTP/2",
 		},
 		{
 			name:           "TLS 1.3, no ciphers",
@@ -266,5 +280,41 @@ func TestBuildTLSConfig(t *testing.T) {
 				t.Errorf("NextProtos = %v, want [h2 http/1.1]", cfg.NextProtos)
 			}
 		})
+	}
+}
+
+func TestInitCertsWithoutCertsStillValidatesTLSFlags(t *testing.T) {
+	origCert, origKey := tlsCertPath, tlsCertKeyPath
+	origMin, origCiphers := tlsMinVersion, tlsCipherSuites
+	t.Cleanup(func() {
+		tlsCertPath, tlsCertKeyPath = origCert, origKey
+		tlsMinVersion, tlsCipherSuites = origMin, origCiphers
+	})
+	empty, ciphers := "", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+	tlsCertPath, tlsCertKeyPath = &empty, &empty
+
+	// Invalid flags must fail startup even with certificates (and thus TLS
+	// serving) disabled.
+	bogus := "BOGUS_CIPHER"
+	tlsMinVersion, tlsCipherSuites = &empty, &bogus
+	if _, err := initCerts(); err == nil {
+		t.Fatal("initCerts() expected an error for an invalid cipher list with no certificates")
+	}
+
+	// Incompatible with HTTP/2 must also fail.
+	tlsMinVersion, tlsCipherSuites = &empty, &ciphers
+	if _, err := initCerts(); err == nil {
+		t.Fatal("initCerts() expected an error for a cipher list that cannot serve HTTP/2 with no certificates")
+	}
+
+	// Valid flags keep the no-cert behavior of disabling TLS.
+	valid := "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+	tlsMinVersion, tlsCipherSuites = &empty, &valid
+	cfg, err := initCerts()
+	if err != nil {
+		t.Fatalf("initCerts() unexpected error: %v", err)
+	}
+	if cfg != nil {
+		t.Fatalf("initCerts() = %v, want nil with no certificates", cfg)
 	}
 }

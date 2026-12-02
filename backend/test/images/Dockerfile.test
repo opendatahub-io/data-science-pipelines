@@ -15,7 +15,7 @@
 FROM golang:1.27.1-bookworm@sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b AS builder
 
 # Update package repo and install required libraries
-RUN apt-get update && apt-get install -y cmake clang musl-dev openssl
+RUN apt-get update && apt-get install -y cmake clang musl-dev openssl util-linux
 
 ENV KUBECONFIG=/dspa/backend/test/.kube/config
 
@@ -25,7 +25,7 @@ WORKDIR /dspa
 # Download the latest OpenShift CLI binary
 RUN wget -q https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-4.20/openshift-client-linux.tar.gz -P oc-client && \
     tar -xf oc-client/openshift-client-linux.tar.gz -C oc-client && \
-    cp oc-client/oc /usr/local/bin && \
+    cp oc-client/oc oc-client/kubectl /usr/local/bin && \
     rm -rf oc-client/
 
 # Download latest Kustomize library
@@ -48,6 +48,16 @@ COPY ./backend ./backend
 COPY ./api ./api
 COPY ./kubernetes_platform ./kubernetes_platform
 COPY ./test_data ./test_data
+COPY ./.github/resources/scripts/collect-logs.sh ./.github/resources/scripts/collect-logs.sh
+
+# Allow non-root UIDs (e.g. CI runners using --user 1001:1001) to compile the
+# Ginkgo test suites, which write the compiled *.test binaries in place, and
+# to reuse the preloaded Go module cache.
+RUN chmod -R a+rwX /dspa/backend/test /go
+
+# Keep the Go build cache at a HOME-independent, world-writable location for
+# non-root UIDs (HOME is not writable when an arbitrary --user is passed).
+ENV GOCACHE=/tmp/go-build-cache
 
 WORKDIR /dspa/backend/test/images
 
