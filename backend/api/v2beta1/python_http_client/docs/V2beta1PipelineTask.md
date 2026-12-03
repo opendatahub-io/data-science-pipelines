@@ -22,6 +22,7 @@ Name | Type | Description | Notes
 **inputs** | [**PipelineTaskInputOutputs**](PipelineTaskInputOutputs.md) |  | [optional] 
 **outputs** | [**PipelineTaskInputOutputs**](PipelineTaskInputOutputs.md) |  | [optional] 
 **scope_path** | **str** |  | [optional] 
+**cached_task_id** | **str** | ID of the source task whose result this task reused. | [optional]
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

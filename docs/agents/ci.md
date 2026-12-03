@@ -36,3 +36,12 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 - A Kind checksum mismatch after cache restore means no tests or deployment ran; retry the job.
 - SeaweedFS `PutObject` timeouts are artifact-store instability; retry rather than weakening assertions or increasing pipeline timeouts.
 - For proxy failures, inspect the `tinyproxy` namespace pods, events, services, endpoints, and endpoint slices.
+
+### Pinned MLMD upgrade qualification
+
+Dispatch `KFP upgrade tests` to run the CLI-first and startup-only lanes against
+the paired KFP 2.18.0 SQL fixtures. Both lanes use target images built in the
+same workflow run. They verify migrated history and new runs, restart without
+MLMD, and replay the source database to verify rollback. To compare clean
+cutover against interruption and resume, select a scale size and enable the
+resume measurement input. Each lane uploads verification evidence.

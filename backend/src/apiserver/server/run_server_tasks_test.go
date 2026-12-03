@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	apiv2beta1 "github.com/kubeflow/pipelines/backend/api/v2beta1/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -36,6 +38,115 @@ import (
 func seedOneRun(t *testing.T) (*resource.FakeClientManager, *resource.ResourceManager, string) {
 	clients, manager, run := initWithOneTimeRunV2(t)
 	return clients, manager, run.UUID
+}
+
+func TestTaskWritesValidateCacheProvenance(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+	clients, manager, run := initWithOneTimeRunV2(t)
+	t.Cleanup(func() { require.NoError(t, clients.Close()) })
+	ctx := ctxWithUser()
+	srv := createRunServer(manager)
+	producerRun, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "producer-run", ExperimentId: run.ExperimentId,
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(testIRPipeline)},
+	})
+	require.NoError(t, err)
+	const fingerprint = "cache-fingerprint"
+	create := func(t *testing.T, runID string, task *apiv2beta1.PipelineTask) *apiv2beta1.PipelineTask {
+		t.Helper()
+		created, err := srv.CreateTask(ctx, &apiv2beta1.CreateTaskRequest{RunId: runID, Task: task})
+		require.NoError(t, err)
+		return created
+	}
+	producer := create(t, producerRun.UUID, &apiv2beta1.PipelineTask{
+		Name: "producer", State: apiv2beta1.PipelineTask_SUCCEEDED, CacheFingerprint: fingerprint,
+	})
+	newer := create(t, producerRun.UUID, &apiv2beta1.PipelineTask{
+		Name: "newer-producer", State: apiv2beta1.PipelineTask_SUCCEEDED, CacheFingerprint: fingerprint,
+		CreateTime: timestamppb.New(time.Unix(2_000_000_000, 0)),
+	})
+	wrongFingerprint := create(t, producerRun.UUID, &apiv2beta1.PipelineTask{
+		Name: "different-fingerprint", State: apiv2beta1.PipelineTask_SUCCEEDED, CacheFingerprint: "different",
+	})
+	incomplete := create(t, producerRun.UUID, &apiv2beta1.PipelineTask{
+		Name: "incomplete", State: apiv2beta1.PipelineTask_RUNNING, CacheFingerprint: fingerprint,
+	})
+	foreignExperiment, err := manager.CreateExperiment(&model.Experiment{Name: "foreign-exp", Namespace: "ns2"})
+	require.NoError(t, err)
+	foreignRun, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "foreign-run", ExperimentId: foreignExperiment.UUID, Namespace: "ns2",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(testIRPipeline)},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ns2", foreignRun.Namespace)
+	foreign, err := clients.TaskStore().CreateTask(&model.Task{
+		RunUUID: foreignRun.UUID, Namespace: "ns1", Name: "foreign-producer",
+		State: model.TaskStatus(apiv2beta1.PipelineTask_SUCCEEDED), Fingerprint: fingerprint,
+	})
+	require.NoError(t, err)
+
+	for _, tt := range []struct{ name, id string }{
+		{"missing", "missing-producer"}, {"foreign", foreign.UUID},
+		{"fingerprint mismatch", wrongFingerprint.GetTaskId()}, {"incomplete", incomplete.GetTaskId()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			claim := &apiv2beta1.PipelineTask{Name: "rejected", State: apiv2beta1.PipelineTask_CACHED,
+				CacheFingerprint: fingerprint, CachedTaskId: proto.String(tt.id)}
+			_, err := srv.CreateTask(ctx, &apiv2beta1.CreateTaskRequest{RunId: run.UUID, Task: claim})
+			assert.ErrorContains(t, err, "cache producer")
+			consumer := create(t, run.UUID, &apiv2beta1.PipelineTask{Name: "consumer", State: apiv2beta1.PipelineTask_RUNNING})
+			_, err = srv.UpdateTask(ctx, &apiv2beta1.UpdateTaskRequest{RunId: run.UUID, TaskId: consumer.GetTaskId(), Task: claim})
+			assert.ErrorContains(t, err, "cache producer")
+			_, err = srv.UpdateTasksBulk(ctx, &apiv2beta1.UpdateTasksBulkRequest{RunId: run.UUID,
+				Tasks: map[string]*apiv2beta1.PipelineTask{consumer.GetTaskId(): claim}})
+			assert.ErrorContains(t, err, "cache producer")
+			stored, err := srv.GetTask(ctx, &apiv2beta1.GetTaskRequest{RunId: run.UUID, TaskId: consumer.GetTaskId()})
+			require.NoError(t, err)
+			assert.Equal(t, apiv2beta1.PipelineTask_RUNNING, stored.GetState())
+			assert.Nil(t, stored.CachedTaskId)
+		})
+	}
+
+	hit, err := srv.FindCachedTask(ctx, &apiv2beta1.FindCachedTaskRequest{Namespace: "ns1", CacheFingerprint: fingerprint})
+	require.NoError(t, err)
+	require.Equal(t, newer.GetTaskId(), hit.GetTask().GetTaskId())
+	_, err = srv.UpdateTask(ctx, &apiv2beta1.UpdateTaskRequest{RunId: producerRun.UUID, TaskId: producer.GetTaskId(),
+		Task: &apiv2beta1.PipelineTask{State: apiv2beta1.PipelineTask_CACHED, CachedTaskId: proto.String(producer.GetTaskId())}})
+	require.ErrorContains(t, err, "cache producer")
+	// A legacy producer can inherit its owning namespace from the experiment.
+	_, err = clients.DB().Exec("UPDATE run_details SET Namespace = ? WHERE UUID = ?", model.NoNamespace, producerRun.UUID)
+	require.NoError(t, err)
+	bulkConsumer := create(t, run.UUID, &apiv2beta1.PipelineTask{Name: "bulk-hit", State: apiv2beta1.PipelineTask_RUNNING,
+		CacheFingerprint: fingerprint})
+	bulk, err := srv.UpdateTasksBulk(ctx, &apiv2beta1.UpdateTasksBulkRequest{RunId: run.UUID,
+		Tasks: map[string]*apiv2beta1.PipelineTask{bulkConsumer.GetTaskId(): {
+			State: apiv2beta1.PipelineTask_CACHED, CachedTaskId: proto.String(producer.GetTaskId()),
+		}}})
+	require.NoError(t, err)
+	require.Equal(t, producer.GetTaskId(), bulk.GetTasks()[bulkConsumer.GetTaskId()].GetCachedTaskId())
+	cacheHit := &apiv2beta1.PipelineTask{Name: "hit", State: apiv2beta1.PipelineTask_CACHED, Type: apiv2beta1.PipelineTask_RUNTIME,
+		ScopePath: "root.hit", CacheFingerprint: fingerprint, CachedTaskId: proto.String(producer.GetTaskId())}
+	consumer := create(t, run.UUID, cacheHit)
+	updated, err := srv.UpdateTask(ctx, &apiv2beta1.UpdateTaskRequest{RunId: run.UUID, TaskId: consumer.GetTaskId(),
+		Task: &apiv2beta1.PipelineTask{CachedTaskId: proto.String(producer.GetTaskId())}})
+	require.NoError(t, err)
+	require.Equal(t, producer.GetTaskId(), updated.GetCachedTaskId())
+	replay := proto.CloneOf(cacheHit)
+	replay.CachedTaskId = proto.String(newer.GetTaskId())
+	existing := create(t, run.UUID, replay)
+	require.Equal(t, consumer.GetTaskId(), existing.GetTaskId())
+	require.Equal(t, producer.GetTaskId(), existing.GetCachedTaskId())
+	updated, err = srv.UpdateTask(ctx, &apiv2beta1.UpdateTaskRequest{RunId: run.UUID, TaskId: consumer.GetTaskId(), Task: replay})
+	require.NoError(t, err)
+	require.Equal(t, newer.GetTaskId(), updated.GetCachedTaskId())
+
+	_, err = srv.UpdateTasksBulk(ctx, &apiv2beta1.UpdateTasksBulkRequest{RunId: run.UUID,
+		Tasks: map[string]*apiv2beta1.PipelineTask{consumer.GetTaskId(): {CachedTaskId: proto.String(foreign.UUID)}}})
+	require.ErrorContains(t, err, "cache producer")
+	stored, err := srv.GetTask(ctx, &apiv2beta1.GetTaskRequest{RunId: run.UUID, TaskId: consumer.GetTaskId()})
+	require.NoError(t, err)
+	require.Equal(t, newer.GetTaskId(), stored.GetCachedTaskId())
 }
 
 type taskRecordingSubjectAccessReviewClient struct {

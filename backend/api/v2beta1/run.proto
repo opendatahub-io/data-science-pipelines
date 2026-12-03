@@ -570,6 +570,9 @@ message PipelineTask {
   // Example of a scope_path:
   // "root.primary-pipeline.secondary-pipeline.task"
   string scope_path = 18;
+
+  // ID of the source task whose result this task reused.
+  optional string cached_task_id = 21;
 }
 
 message CreateRunRequest {

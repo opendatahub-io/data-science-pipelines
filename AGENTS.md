@@ -7,7 +7,7 @@
 
 ### Document metadata
 
-- Last updated: 2026-11-13
+- Last updated: 2026-12-03
 - Scope: KFP master branch (v2 engine), backend (Go), SDK (Python), frontend (React 19)
 
 ### Maintenance (agents and contributors)
@@ -344,6 +344,10 @@ make -C api python && make -C api golang
 
 ### 🚫 NEVER EDIT DIRECTLY (Generated files)
 
+- Pinned MLMD upgrade capture and contract under `backend/src/apiserver/migration/mlmd/testdata/release_218/`
+  - Sources: the paired KFP 2.18.0 and MLMD databases, run API responses, and Workflow snapshots from the fixture pipelines under `backend/src/apiserver/migration/mlmd/fixturetools/`
+  - Capture and regenerate: follow `testdata/release_218/README.md` to run `capture_api.py`, `capture_fixture.sh`, and `build_migration_fixture.py`
+
 - Compiled workflow goldens under `test_data/compiled-workflows/`
   - Sources: pipeline IR fixtures under `test_data/pipeline_files/valid/` and `test_data/sdk_compiled_pipelines/valid/`
   - Generate: `ginkgo -v ./backend/test/compiler -- -updateCompiledFiles=true`
@@ -594,6 +598,7 @@ When changing an effect-heavy frontend component, add or run the smallest releva
 - `upgrade-test.yml` deploys the initial stable release in legacy mode and asserts that `default-aipipelines` is absent. It then enables the opt-in `enable_modular_architecture` deploy input only for the target deployment. That target handoff applies DSPO's modular AIPipelines fixture, enables `DSPO_ENABLEAIPIPELINESMODULECONTROLLER`, and waits for `default-aipipelines` to report `Ready` and `ProvisioningSucceeded`. The deploy action exports the fixture's platform version, and `UpgradeVerification` compares it to the module status.
 - The `deploy` action deploys optional Squid support, downloads and loads CI-built images, and preloads runtime base images used by test pods and init containers. Squid has a TCP readiness probe on port `3128` and a 120-second deployment availability wait; deployment failures print proxy pod diagnostics with a 10-second timeout per kubectl request.
 - Kind operator deployments always install cert-manager before provisioning the API server and metadata Envoy proxy certificates, including database-backed lanes with `podToPodTLS=false`: DSPO declares their Secret volumes regardless of that flag. Skipping cert-manager produces `no matches for kind "ClusterIssuer"`; missing `ds-pipelines-proxy-tls-*` or `ds-pipelines-envoy-proxy-tls-*` Secrets cause `FailedMount` and deployment timeouts. Database and internal gRPC certificates and database TLS configuration remain conditional on pod-to-pod TLS.
+- The pinned MLMD upgrade jobs in `upgrade-test.yml` exercise both CLI-first and startup-only cutover from the KFP 2.18.0 release. Manual dispatch runs the fixture lanes and can compare a clean run with interruption and resume. The disposable test builds enable migration writes while the release binaries retain the production hold.
 - Deployment-helper unit tests: `.venv/bin/python -m unittest discover -s .github/actions/deploy -p 'test_*.py'`. Require `kubectl` on `PATH` for local Kustomize rendering tests; no cluster is needed.
 - The test-image runner requires `util-linux` for a separate suite process group. Parent-only TERM/INT during the suite or normal cleanup publishes the interruption report before bounded process-group shutdown and asynchronous namespace deletion; allow at least 15 seconds of container termination grace. See `backend/test/images/README.md` for shutdown bounds.
 - Operator deployment failures print DSPA conditions, issuer/certificate/request status, Secret names and types, namespace events, and the last 100 cert-manager/controller webhook log lines. Diagnostic commands have bounded timeouts and do not replace the original deployment error or print Secret data.

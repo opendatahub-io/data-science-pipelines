@@ -16,6 +16,24 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+func TestAutomaticFingerprintMatchesReleasedEnvironmentEncoding(t *testing.T) {
+	container := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+		Image: "image",
+		Env: []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{
+			{Name: "PORT", Value: "80"},
+			{Name: "ADDRESS", Value: "localhost:$(PORT)"},
+		},
+	}
+	fingerprint, err := AutomaticFingerprint(nil, nil, container, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "a6434808a9ed127868e4ad98bb2b848fabaf7f7ca89bc1e77c6131584fff853a", fingerprint)
+
+	container.Env[0], container.Env[1] = container.Env[1], container.Env[0]
+	reorderedFingerprint, err := AutomaticFingerprint(nil, nil, container, nil, nil)
+	require.NoError(t, err)
+	require.NotEqual(t, fingerprint, reorderedFingerprint)
+}
+
 func TestGenerateCacheKey(t *testing.T) {
 
 	tests := []struct {
@@ -219,7 +237,7 @@ func TestGenerateCacheKey(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := GenerateCacheKey(test.executorInputInputs, test.executorInputOutputs, test.outputParametersTypeMap, test.cmdArgs, test.image, test.pvcNames)
+			got, err := GenerateCacheKey(test.executorInputInputs, test.executorInputOutputs, test.outputParametersTypeMap, test.cmdArgs, test.image, test.pvcNames, nil)
 			if (err != nil) != test.wantErr {
 				t.Errorf("GenerateCacheKey() error = %v", err)
 				return
