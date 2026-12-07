@@ -115,7 +115,7 @@ the report. In scripts that require measurements for a legacy migration, pass
 
 Rehearse on a fresh disposable KFP 2.18.0 cluster and databases. For production,
 use the released CLI from [preflight](#read-only-preflight). Use Bash on a
-workstation with `kubectl`, `curl`, and access to the intended cluster, KFP MySQL
+workstation with `kubectl`, `curl`, `jq`, and access to the intended cluster, KFP MySQL
 database, and original MLMD gRPC endpoint. Verify your Kubernetes context and put
 the CLI on `PATH` for `cutover.sh`. To build the CLI for a rehearsal:
 
@@ -188,18 +188,51 @@ before starting the maintenance window.
 mlmd-migrate validate "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
 ```
 
-### 2. Block public traffic and drain
+### 2. Drain and stop the legacy API
 
-`cutover.sh` performs the drain and scale-down sequence after the operator
-has installed a public ingress gate that returns HTTP 503 with a maintenance
-message. Configure the installation's ingress or gateway to return that
-response and block public gRPC access. Keep the old internal `ml-pipeline`
-Service reachable by the persistence agent, driver, and launcher during drain.
-Keep the public gate in place through validation or rollback.
+During drain, keep normal API routing and responses. Coordinate a pause in new
+work with users and any external submitters. After the legacy API Pods terminate, return HTTP `503` with
+`Content-Type: application/json` on all public KFP REST routes, including the
+v1 routes served by KFP 2.18.
+
+```json
+{"code":14,"message":"Service down while migration underway"}
+```
+
+For [Istio](https://istio.io/latest/docs/reference/config/networking/virtual-service/#HTTPDirectResponse)
+with the standard `/pipeline` base path, `cutover.sh` adds the offline rule to
+the existing `ml-pipeline-ui` VirtualService after shutdown. Preserve gateway
+authentication and keep routing reconciliation from removing the rule during
+maintenance.
+
+To reopen after validation or rollback, remove the temporary rule. The check
+guards the original routes if another change has reordered the rules.
+
+```bash
+kubectl -n "$kfp_namespace" patch virtualservice ml-pipeline-ui --type=json \
+  -p '[{"op":"test","path":"/spec/http/0/name","value":"mlmd-maintenance"},{"op":"remove","path":"/spec/http/0"}]'
+```
+
+Where public gRPC is exposed, switch to `UNAVAILABLE` with the same maintenance
+message after shutdown and verify it with a native client. Keep the old internal
+`ml-pipeline` Service reachable by the persistence agent, driver, and launcher
+during drain. Keep the offline response active through retries and validation
+or rollback.
 
 Suspend any automation that could restore the old replicas or recurring
 triggers. Set `KFP_MLMD_MAINTENANCE_URL` to the public KFP API base URL, without
-the `/apis/v2/runs` suffix. Run the drain script from the repository root.
+the `/apis/v2/runs` suffix. If the gateway requires credentials, set
+`KFP_MLMD_MAINTENANCE_CURL_CONFIG` to a private curl config file containing the
+authentication options, such as an authorization header or client certificate.
+For additional public hosts, list their base URLs in
+`KFP_MLMD_MAINTENANCE_ALTERNATE_URLS`, one per line ending in `/pipeline`.
+Bind each host explicitly to the same `ml-pipeline-ui` VirtualService. The
+script uses the same curl config for every host.
+
+If `STREAM_LOGS_FROM_SERVER_API` is enabled on the UI, set
+`KFP_MLMD_MAINTENANCE_API_LOGS=true` to include the log alias in the offline rule.
+
+Run the drain script from the repository root.
 The script requires `KFP_MLMD_MYSQL_DSN` even when you pass a DSN file. The
 example sets it only for the script invocation.
 
@@ -210,12 +243,22 @@ KFP_MLMD_MYSQL_DSN="$(cat "$KFP_MYSQL_DSN_FILE")" \
   "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
 ```
 
-The script pauses recurring triggers, waits for terminal reports, runs
-`validate`, and scales the old API Deployment to zero. It waits for Pods from
-both Deployments to terminate. If the script fails, inspect the output and
-resolve the blockers before proceeding. If you abandon the attempt before any
-migration writes, verify the old API and MLMD are healthy before restoring the
-original routing and controller replicas.
+The script requires read and patch access to the `ml-pipeline-ui` VirtualService.
+It checks the normal public routing and verifies that `ListRuns` succeeds. It
+pauses recurring triggers, waits for terminal reports, and runs `validate` with
+the old API still running. After scaling it to zero and waiting for its Pods to
+terminate, the script adds the offline rule and checks every REST method and route. If you
+abandon the attempt before migration writes, verify the old API and MLMD are
+healthy before restoring routing and controller replicas.
+
+On other gateways or custom base paths, prepare an equivalent offline rule for
+use after shutdown. For a manual cutover,
+check release eligibility, scale the recurring controller to zero, and wait
+for its Pods to terminate. Run `mlmd-migrate --drain-check` until it passes,
+then run `mlmd-migrate validate` with the same deployment and source options.
+Scale the legacy API to zero after validation and wait for its Pods to
+terminate. Then enable and verify the offline response. Both
+Deployment waits use `mlmd-migrate --wait-for-deployment-pods`.
 
 ### 3. Establish the writer fence
 
@@ -388,7 +431,8 @@ kubectl -n "$kfp_namespace" logs "deployment/$target_api_deployment" -c ml-pipel
    to run a disposable pipeline that produces an artifact, with caching disabled.
    Verify that native task and artifact data and the final Workflow report are
    stored. Restore the intended API and controller replicas and the public
-   routes. Leave the old MySQL account locked.
+   routes. Verify that public `ListRuns` succeeds again. Leave the old MySQL
+   account locked.
    The [disposable CI runner](../../../../../.github/resources/scripts/run-mlmd-upgrade.sh)
    exercises the restart, native runtime, and one-off and recurring run checks.
 
@@ -433,7 +477,8 @@ triggers paused throughout the restore.
    to the restored database. Keep recurring runs paused through validation.
 3. Point the internal Service back to the old API if its routing changed. Verify
    legacy run and task reads through that Service. Restore the original public
-   routing, recurring-run controller, and deployment automation.
+   routing, recurring-run controller, and deployment automation. Verify that
+   public `ListRuns` succeeds again.
 
 **After traffic reopens, restoring the backup is disaster recovery and can
 discard writes accepted since the backup.**

@@ -193,12 +193,21 @@ jobs:
           kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
           kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
 
+      - name: Install Istio for the maintenance ingress test
+        if: matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled')
+        run: |
+          source .github/resources/scripts/ci-istio.sh
+          apply_ci_istio
+          kubectl -n istio-system rollout status deployment/istiod --timeout=300s
+          kubectl -n istio-system rollout status deployment/istio-ingressgateway --timeout=300s
+
       - name: Verify pinned upgrade and rollback
         env:
           UPGRADE_MODE: ${{ matrix.upgrade_mode }}
           UPGRADE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
           MLMD_UPGRADE_SCALE_EXECUTIONS: ${{ inputs.mlmd_scale_executions != 'disabled' && inputs.mlmd_scale_executions || '' }}
           MLMD_UPGRADE_SCENARIO: ${{ matrix.scenario }}
+          MLMD_UPGRADE_TEST_INGRESS: ${{ matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled') }}
         run: >-
           bash .github/resources/scripts/run-mlmd-upgrade.sh
           "$UPGRADE_MODE" kfp-api-server:upgrade-ci

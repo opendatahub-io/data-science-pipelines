@@ -69,7 +69,7 @@ func run() error {
 		return validateCandidate(os.Stdin)
 	}
 	var address, dsn, dsnFile, headerFile, namespace, deployment, recurringDeployment string
-	var useTLS, drainCheck, gateOnly, capacityOnly, waitForPods, sourceSingleUser bool
+	var useTLS, drainCheck, gateOnly, capacityOnly, waitForPods, sourceSingleUser, sourceOnly bool
 	options := mlmd.MigrationOptions{DestinationModeUnspecified: true}
 	var extraHeaders headers
 	if len(args) == 1 && args[0] == "--check-release-eligibility" {
@@ -94,6 +94,7 @@ func run() error {
 	flags.StringVar(&recurringDeployment, "recurring-deployment", "", "expected recurring-run Deployment (defaults to the recorded Deployment)")
 	flags.BoolVar(&sourceSingleUser, "source-single-user", false, "allow verified stored Workflow ownership for a legacy single-user source")
 	flags.BoolVar(&useTLS, "mlmd-tls", false, "use TLS for the MLMD connection")
+	flags.BoolVar(&sourceOnly, "source-only", false, "validate the source and supplied capacity independently of active runs")
 	flags.BoolVar(&drainCheck, "drain-check", false, "verify terminal KFP runs and Workflow reports before fencing old replicas")
 	flags.BoolVar(&gateOnly, "gate-only", false, "verify the full writer fence without migrating")
 	flags.BoolVar(&waitForPods, "wait-for-deployment-pods", false, "wait for the scaled-down --deployment's pods to terminate")
@@ -134,6 +135,9 @@ func run() error {
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if sourceOnly && (!validate || address == "") {
+		return fmt.Errorf("--source-only requires validate and --mlmd-address")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -180,6 +184,11 @@ func run() error {
 	}
 	database := sql.OpenDB(connector)
 	defer database.Close()
+	if sourceOnly {
+		checkCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		return validateSourceOnly(checkCtx, database, address, useTLS, metadataValues, options.DiskBudget)
+	}
 	if capacityOnly {
 		report, err := mlmd.CheckDiskCapacity(ctx, database, options.DiskBudget)
 		if err != nil {
@@ -274,6 +283,35 @@ func run() error {
 		Status string `json:"status"`
 		mlmd.Report
 	}{Status: "complete", Report: report})
+}
+
+func validateSourceOnly(ctx context.Context, database *sql.DB, address string, useTLS bool, headers metadata.MD, budget mlmd.DiskBudget) error {
+	state, err := mlmd.ClassifyStartup(ctx, database, "mysql")
+	if err != nil {
+		return err
+	}
+	if state != mlmd.MigrationRequired {
+		return fmt.Errorf("source database is not in a legacy MLMD migration state")
+	}
+	connection, err := mlmd.DialSource(address, useTLS)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	ctx = metadata.NewOutgoingContext(ctx, headers)
+	if err := mlmd.ValidateSource(ctx, database, pb.NewMetadataStoreServiceClient(connection)); err != nil {
+		return err
+	}
+	if budget.AvailableBytes > 0 {
+		if _, err := mlmd.CheckDiskCapacity(ctx, database, budget); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Version int    `json:"version"`
+		Status  string `json:"status"`
+		Schema  string `json:"schema"`
+	}{Version: 1, Status: "validated", Schema: "migrationRequired"})
 }
 
 func main() {

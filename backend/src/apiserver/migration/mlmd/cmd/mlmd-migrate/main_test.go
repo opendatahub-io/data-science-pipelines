@@ -290,3 +290,16 @@ func TestReleaseCLIAllowsCutover(t *testing.T) {
 	require.NoError(t, runTestCLI(t, io.Discard, "--check-release-eligibility"))
 	require.ErrorContains(t, runTestCLI(t, io.Discard), "KFP_MLMD_MYSQL_DSN is required")
 }
+
+func TestSourceOnlyRequiresValidateAndAnMLMDEndpoint(t *testing.T) {
+	for _, args := range [][]string{
+		{"--source-only"},
+		{"validate", "--source-only"},
+		{"--source-only", "--mlmd-address=127.0.0.1:1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			err := runTestCLI(t, io.Discard, args...)
+			require.ErrorContains(t, err, "--source-only requires validate and --mlmd-address")
+		})
+	}
+}
