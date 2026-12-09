@@ -66,6 +66,7 @@ func runMigrationStartup(t *testing.T, settings map[string]any, timeout time.Dur
 		require.NoError(t, err)
 	}
 	env := []string{
+		"KFP_MLMD_TEST_ALLOW_CUTOVER=true",
 		"KUBECONFIG=" + kubeconfig, "POD_NAME=new-api",
 		"MLMD_MIGRATION_AVAILABLE_DISK_BYTES=1073741824", "MLMD_MIGRATION_DATABASE_BYTES=1048576",
 		"METADATA_GRPC_SERVICE_HOST=" + host, "METADATA_GRPC_SERVICE_PORT=" + port,

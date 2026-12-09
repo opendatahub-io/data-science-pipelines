@@ -126,7 +126,6 @@ func (dialect migrationDialect) qualifyTaskSchema(ctx context.Context, db *gorm.
 		"DisplayName": "varchar(128)", "ParentTaskUUID": "varchar(191)", "State": "int NOT NULL",
 		"StatusMetadata": "json", "StateHistory": "json", "InputParameters": "json", "OutputParameters": "json",
 		"Type": "int NOT NULL", "TypeAttrs": "json NOT NULL", "ScopePath": "text", "LogicalKey": "varchar(64)",
-		"LifecycleMessage": "longtext", "LifecycleCategory": "varchar(32)",
 	}
 	if allowDeferredCacheColumn {
 		present, err := columnExists(ctx, db, table, "CachedTaskUUID")

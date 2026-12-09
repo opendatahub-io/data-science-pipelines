@@ -99,7 +99,8 @@ class TestRunServiceUpdateTasksBulkBody(unittest.TestCase):
                                     value = kfp_server_api.models.value.value(), 
                                     parameter_key = '0', )
                                 ], ), 
-                        scope_path = '0', )
+                        scope_path = '0', 
+                        cached_task_id = '0', )
                     }
             )
         else :

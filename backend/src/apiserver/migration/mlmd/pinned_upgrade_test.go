@@ -945,8 +945,24 @@ func TestMySQLPinned218TenantIsolation(t *testing.T) {
 		SELECT ?, Name, Description, CreatedAtInSec, LastRunCreatedAtInSec, ?, StorageState
 		FROM experiments WHERE UUID = (SELECT ExperimentUUID FROM run_details WHERE UUID = ?)`, secondExperimentID, second.namespace, second.run)
 	require.NoError(t, err)
-	_, err = db.Exec("UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?", second.namespace, secondExperimentID, second.run)
+	_, err = db.Exec(`UPDATE run_details SET Namespace = ?, ExperimentUUID = ?,
+		WorkflowRuntimeManifest = JSON_SET(WorkflowRuntimeManifest, '$.metadata.namespace', ?) WHERE UUID = ?`,
+		second.namespace, secondExperimentID, second.namespace, second.run)
 	require.NoError(t, err)
+	// ODH also reads the legacy ownership references when loading a run.
+	for referenceType, referenceID := range map[model.ResourceType]string{
+		model.NamespaceResourceType:  second.namespace,
+		model.ExperimentResourceType: secondExperimentID,
+	} {
+		result, err := db.Exec(`UPDATE resource_references SET ReferenceUUID = ?,
+			Payload = JSON_SET(Payload, '$.ReferenceUUID', ?)
+			WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+			referenceID, referenceID, second.run, model.RunResourceType, referenceType)
+		require.NoError(t, err)
+		count, err := result.RowsAffected()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, count, referenceType)
+	}
 	_, err = db.Exec("UPDATE tasks SET Namespace = ? WHERE RunUUID = ?", second.namespace, second.run)
 	require.NoError(t, err)
 	namespace := &pb.Value{Value: &pb.Value_StringValue{StringValue: second.namespace}}
