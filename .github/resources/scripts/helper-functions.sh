@@ -131,8 +131,9 @@ wait_for_namespace () {
 
 wait_for_pods () {
     C_DIR="${BASH_SOURCE%/*}"
-    pip install -r "${C_DIR}"/kfp-readiness/requirements.txt
-    python "${C_DIR}"/kfp-readiness/wait_for_pods.py
+    local readiness_python="${KFP_READINESS_PYTHON:-python}"
+    "$readiness_python" -m pip install -r "${C_DIR}/kfp-readiness/requirements.txt" || return $?
+    "$readiness_python" "${C_DIR}/kfp-readiness/wait_for_pods.py"
 }
 
 deploy_with_retries () {

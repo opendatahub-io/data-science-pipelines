@@ -1205,7 +1205,9 @@ type PipelineTask struct {
 	// always the last entry in a scope_path.
 	// Example of a scope_path:
 	// "root.primary-pipeline.secondary-pipeline.task"
-	ScopePath     string `protobuf:"bytes,18,opt,name=scope_path,json=scopePath,proto3" json:"scope_path,omitempty"`
+	ScopePath string `protobuf:"bytes,18,opt,name=scope_path,json=scopePath,proto3" json:"scope_path,omitempty"`
+	// ID of the source task whose result this task reused.
+	CachedTaskId  *string `protobuf:"bytes,21,opt,name=cached_task_id,json=cachedTaskId,proto3,oneof" json:"cached_task_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1362,6 +1364,13 @@ func (x *PipelineTask) GetOutputs() *PipelineTask_InputOutputs {
 func (x *PipelineTask) GetScopePath() string {
 	if x != nil {
 		return x.ScopePath
+	}
+	return ""
+}
+
+func (x *PipelineTask) GetCachedTaskId() string {
+	if x != nil && x.CachedTaskId != nil {
+		return *x.CachedTaskId
 	}
 	return ""
 }
@@ -3060,7 +3069,7 @@ const file_backend_api_v2beta1_run_proto_rawDesc = "" +
 	"\n" +
 	"RunDetails\x12.\n" +
 	"\x13pipeline_context_id\x18\x01 \x01(\x03R\x11pipelineContextId\x125\n" +
-	"\x17pipeline_run_context_id\x18\x02 \x01(\x03R\x14pipelineRunContextIdJ\x04\b\x03\x10\x04R\ftask_details\"\x9d\x19\n" +
+	"\x17pipeline_run_context_id\x18\x02 \x01(\x03R\x14pipelineRunContextIdJ\x04\b\x03\x10\x04R\ftask_details\"\xdb\x19\n" +
 	"\fPipelineTask\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x17\n" +
@@ -3083,7 +3092,8 @@ const file_backend_api_v2beta1_run_proto_rawDesc = "" +
 	"\x06inputs\x18\x10 \x01(\v2A.kubeflow.pipelines.backend.api.v2beta1.PipelineTask.InputOutputsR\x06inputs\x12[\n" +
 	"\aoutputs\x18\x11 \x01(\v2A.kubeflow.pipelines.backend.api.v2beta1.PipelineTask.InputOutputsR\aoutputs\x12\x1d\n" +
 	"\n" +
-	"scope_path\x18\x12 \x01(\tR\tscopePath\x1a\x85\x01\n" +
+	"scope_path\x18\x12 \x01(\tR\tscopePath\x12)\n" +
+	"\x0ecached_task_id\x18\x15 \x01(\tH\x01R\fcachedTaskId\x88\x01\x01\x1a\x85\x01\n" +
 	"\aTaskPod\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\tR\x03uid\x12T\n" +
@@ -3151,7 +3161,8 @@ const file_backend_api_v2beta1_run_proto_rawDesc = "" +
 	"\fEXIT_HANDLER\x10\x06\x12\f\n" +
 	"\bIMPORTER\x10\a\x12\a\n" +
 	"\x03DAG\x10\bB\x11\n" +
-	"\x0f_parent_task_id\"z\n" +
+	"\x0f_parent_task_idB\x11\n" +
+	"\x0f_cached_task_id\"z\n" +
 	"\x10CreateRunRequest\x12'\n" +
 	"\rexperiment_id\x18\x01 \x01(\tB\x02\x18\x01R\fexperimentId\x12=\n" +
 	"\x03run\x18\x02 \x01(\v2+.kubeflow.pipelines.backend.api.v2beta1.RunR\x03run\"\xd4\x01\n" +

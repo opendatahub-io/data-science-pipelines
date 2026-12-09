@@ -6,6 +6,7 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 - `presubmit-backend.yml` supplies a health-checked PostgreSQL 16 service and `KFP_NATIVE_POSTGRES_TEST_DSN` to the backend suite on PRs and master. This enables `TestNativeStoresPostgreSQL`, which migrates and cleans up its own isolated schema; local unit runs still skip it unless the DSN is set. Connection or migration failures must fail the job, not silently skip coverage.
 - CI covers supported Kubernetes and Argo versions, database and Kubernetes pipeline stores, proxy/cache variants, GPU scheduling, and DRA (Dynamic Resource Allocation). Preserve the relevant matrix coverage when changing a lane.
 - The `dra-check` E2E lane runs on a Kind cluster with Kubernetes 1.34 (DRA GA minimum). It generates both Python and Go pipeline-spec bindings, then uses `kfp component build` with the checked-out SDK, Kubernetes plugin, and generated pipeline-spec packages to create the `kfp-dra-sdk:test` component image, then loads that image into Kind. `.github/actions/install-dra-driver` installs dra-example-driver via Helm, runs a smoke test that verifies a pod can schedule with a DRA ResourceClaim, then the E2E suite uploads DRA pipelines and validates pod-level `resourceClaimStatuses`. The driver version is pinned in `action.yml`; v0.2.1 targets K8s 1.34, while v0.4.0+ requires K8s 1.36.
+- The shared deploy action provisions a temporary Python 3.12 environment for pod readiness on GitHub-hosted and self-hosted runners. Direct deployments use the pinned readiness requirements.
 - Use `.github/actions/setup-python-pip-cache` for pip caching. Give each dependency set a distinct `cache-scope` and hash every installed requirements file; do not use `setup-python`'s built-in pip cache.
 - `pre-commit.yml` runs the hooks pinned by `.pre-commit-config.yaml` over each base-to-head change. Configuration-only updates also run each applicable content hook against a small set of clean representative files so a hook upgrade executes without requiring the repository's historical formatting backlog to be fixed in the same PR.
 - `validate-generated-files.yml` validates backend-generated outputs. Go-based API generator versions come from the root or `backend/api/tools` Go modules; a lightweight change detector skips this expensive validation for unrelated Go module updates. API generator toolchain upgrades must include every affected committed output and a root `go mod tidy`. Regenerated clients can also change handwritten integration points; go-swagger v0.36 and later pass request contexts through the operation's `...Context` method instead of a public parameter `Context` field. `frontend.yml` runs `npm run apis:all` and rejects stale frontend clients.
@@ -36,3 +37,13 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 - A Kind checksum mismatch after cache restore means no tests or deployment ran; retry the job.
 - SeaweedFS `PutObject` timeouts are artifact-store instability; retry rather than weakening assertions or increasing pipeline timeouts.
 - For proxy failures, inspect the `tinyproxy` namespace pods, events, services, endpoints, and endpoint slices.
+
+### Pinned MLMD upgrade qualification
+
+- The pinned upgrade lanes check for GCC after cluster setup, where disk cleanup can autoremove it. Keep the check after that cleanup and before the CGO-enabled rehearsal API server build. `upgrade_pause_test.py` exercises the missing-compiler path.
+Dispatch `KFP upgrade tests` to run the CLI-first and startup-only lanes against
+the paired KFP 2.18.0 SQL fixtures. Both lanes use target images built in the
+same workflow run. They verify migrated history and new runs, restart without
+MLMD, and replay the source database to verify rollback. To compare clean
+cutover against interruption and resume, select a scale size and enable the
+resume measurement input. Each lane uploads verification evidence.

@@ -14,6 +14,22 @@ on:
     branches:
       - master
 
+  workflow_dispatch:
+    inputs:
+      mlmd_scale_executions:
+        description: Additional MLMD executions in each disposable scale lane
+        type: choice
+        options: ['disabled', '1000', '10000', '100000']
+        default: 'disabled'
+      mlmd_measure_resume:
+        description: Compare interruption and resume with a clean run at the selected scale
+        type: boolean
+        default: false
+      mlmd_foreground_write_budget:
+        description: Foreground write latency limit for cutover qualification (for example 500ms)
+        type: string
+        default: ''
+
   pull_request:
     paths:
       - '.github/workflows/upgrade-test.yml'
@@ -40,12 +56,10 @@ concurrency:
 
 jobs:
   build:
-    # TODO(#14029): Re-enable once the MLMD-to-native migration and startup gate are implemented.
-    if: ${{ vars.KFP_ENABLE_MLMD_UPGRADE_TESTS == 'true' }}
     uses: ./.github/workflows/image-builds.yml
 
   upgrade-test:
-    # TODO(#14029): Re-enable once the MLMD-to-native migration and startup gate are implemented.
+    # This operator lane is opt-in while production cutover is held.
     if: ${{ vars.KFP_ENABLE_MLMD_UPGRADE_TESTS == 'true' }}
     needs: build
     runs-on: ubuntu-24.04
@@ -172,7 +186,7 @@ jobs:
           image_registry: ${{ needs.build.outputs.IMAGE_REGISTRY }}
           forward_port: 'false'
           skip_operator_deployment: ${{ env.SKIP_OPERATOR_DEPLOYMENT }}
-          pod_to_pod_tls_enabled: ${{ matrix.tls_enabled }}
+          pod_to_pod_tls_enabled: 'false'
           enable_modular_architecture: 'true'
 
       - name: Wait for upgrade rollout and re-establish port-forwarding
@@ -223,7 +237,7 @@ jobs:
           default_namespace: ${{ env.NAMESPACE }}
           python_version: ${{ env.PYTHON_VERSION }}
           report_name: "Upgrade Verification"
-          tls_enabled: ${{ matrix.tls_enabled }}
+          tls_enabled: 'false'
           ca_cert_path: ${{ env.CA_CERT_PATH }}
           # Deployment metadata from deploy action
           deployment_name: ${{ steps.deploy.outputs.deployment_name }}
@@ -231,3 +245,203 @@ jobs:
           pipeline_runner_service_account_name: ${{ steps.deploy.outputs.pipeline_runner_service_account }}
           deployment_mode: ${{ steps.deploy.outputs.deployment_mode }}
           expected_platform_release_version: ${{ steps.deploy.outputs.expected_platform_release_version }}
+
+  mlmd-upgrade-test:
+    needs: build
+    env:
+      CLUSTER_NAME: kfp-mlmd-upgrade
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.mlmd_scale_executions != '' && inputs.mlmd_scale_executions != 'disabled' && 90 || 45 }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        upgrade_mode: [cli-first, startup-only]
+        k8s_version: ['v1.36.1']
+        scenario: ${{ fromJSON(inputs.mlmd_measure_resume && '["clean","resume"]' || '["clean"]') }}
+    name: KFP upgrade tests - ${{ matrix.upgrade_mode }}${{ matrix.scenario == 'resume' && ' resume' || '' }} (K8s ${{ matrix.k8s_version }})
+
+    steps:
+      - name: Require a scale size for resume measurements
+        if: inputs.mlmd_measure_resume && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled')
+        run: |
+          echo 'Select mlmd_scale_executions when enabling mlmd_measure_resume.' >&2
+          exit 1
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+
+      - name: Install upgrade script dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r backend/src/apiserver/migration/mlmd/fixturetools/requirements.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Verify upgrade harness contracts
+        run: |
+          PYTHONPATH=.github/resources/scripts python -m unittest \
+            upgrade_pause_test mlmd_upgrade_runtime_test verify_mlmd_upgrade_test mlmd_upgrade_scale_test
+
+      - name: Create cluster
+        uses: ./.github/actions/create-cluster
+        with:
+          k8s_version: ${{ matrix.k8s_version }}
+          cluster_name: ${{ env.CLUSTER_NAME }}
+
+      - name: Download target images from this workflow
+        uses: ./.github/actions/download-artifact-with-retry
+        with:
+          pattern: '{apiserver,scheduledworkflow,persistenceagent,runtime-base-images,driver,launcher}'
+          path: ${{ runner.temp }}/upgrade-images
+
+      - name: Load the target images
+        env:
+          TARGET_REGISTRY: ${{ needs.build.outputs.IMAGE_REGISTRY }}
+          TARGET_TAG: ${{ needs.build.outputs.IMAGE_TAG }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/mlmd-upgrade-evidence"
+          mkdir -p "$evidence"
+          jq -n --arg revision "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            '{revision: $revision, run_id: $run_id, run_attempt: $run_attempt}' \
+            > "$evidence/image-provenance.json"
+          for app in apiserver scheduledworkflow persistenceagent runtime-base-images driver launcher; do
+            archive="$RUNNER_TEMP/upgrade-images/$app/$app.tar"
+            test -s "$archive"
+            sha256sum "$archive" >> "$evidence/target-image-archives.sha256"
+            if [[ "$app" != runtime-base-images ]]; then
+              docker load -i "$archive"
+            fi
+            case "$app" in
+              apiserver)
+                docker tag "$TARGET_REGISTRY/$app:$TARGET_TAG" kfp-api-server:upgrade-ci
+                kind load docker-image --name "$CLUSTER_NAME" kfp-api-server:upgrade-ci
+                ;;
+              runtime-base-images)
+                kind load image-archive --name "$CLUSTER_NAME" "$archive"
+                ;;
+              driver|launcher)
+                docker tag "$TARGET_REGISTRY/$app:$TARGET_TAG" "$TARGET_REGISTRY/$app:ci"
+                kind load docker-image --name "$CLUSTER_NAME" "$TARGET_REGISTRY/$app:ci"
+                ;;
+              *)
+                kind load docker-image --name "$CLUSTER_NAME" "$TARGET_REGISTRY/$app:$TARGET_TAG"
+                ;;
+            esac
+          done
+
+      - name: Build and verify the release migration CLI
+        run: |
+          bash .github/resources/scripts/build-mlmd-migrate.sh \
+            "$RUNNER_TEMP/mlmd-migrate-release" "$RUNNER_TEMP/mlmd-upgrade-evidence"
+
+      - name: Ensure a C toolchain for the rehearsal build
+        run: |
+          # Cluster setup can autoremove GCC, which the API server's SQLite driver needs.
+          if ! command -v gcc >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential
+          fi
+
+      - name: Deploy pinned KFP 2.18.0
+        run: |
+          release=555bfa60a70da88c594960bdacfd78fa7c061043
+          kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=$release"
+          kubectl wait crd/applications.app.k8s.io --for=condition=Established --timeout=60s
+          kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=$release"
+          kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
+          kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
+
+      - name: Install Istio for the maintenance ingress test
+        if: matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled')
+        run: |
+          source .github/resources/scripts/ci-istio.sh
+          apply_ci_istio
+          kubectl -n istio-system rollout status deployment/istiod --timeout=300s
+          kubectl -n istio-system rollout status deployment/istio-ingressgateway --timeout=300s
+
+      - name: Verify pinned upgrade and rollback
+        env:
+          UPGRADE_MODE: ${{ matrix.upgrade_mode }}
+          UPGRADE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MLMD_UPGRADE_SCALE_EXECUTIONS: ${{ inputs.mlmd_scale_executions != 'disabled' && inputs.mlmd_scale_executions || '' }}
+          MLMD_UPGRADE_SCENARIO: ${{ matrix.scenario }}
+          MLMD_UPGRADE_TEST_INGRESS: ${{ matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled') }}
+          KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET: ${{ inputs.mlmd_foreground_write_budget }}
+        run: >-
+          bash .github/resources/scripts/run-mlmd-upgrade.sh
+          "$UPGRADE_MODE" kfp-api-server:upgrade-ci
+          "$RUNNER_TEMP/mlmd-migrate-release"
+          "$RUNNER_TEMP/mlmd-upgrade-evidence"
+
+      - name: Inspect upgrade failure
+        if: failure()
+        run: |
+          evidence="$RUNNER_TEMP/mlmd-upgrade-evidence"
+          mkdir -p "$evidence"
+          kubectl -n kubeflow get pods -o wide | tee "$evidence/pods.log" || true
+          kubectl -n kubeflow get events --sort-by=.lastTimestamp | tee "$evidence/events.log" || true
+          kubectl -n kubeflow logs deployment/ml-pipeline --all-containers --tail=150 2>&1 | tee "$evidence/api-failure.log" || true
+
+      - name: Retain migration verification evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mlmd-upgrade-${{ matrix.upgrade_mode }}${{ matrix.scenario == 'resume' && '-resume' || '' }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mlmd-upgrade-evidence/
+          if-no-files-found: error
+
+  compare-mlmd-resume:
+    if: inputs.mlmd_measure_resume
+    needs: mlmd-upgrade-test
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download clean and resumed evidence
+        uses: ./.github/actions/download-artifact-with-retry
+        with:
+          pattern: mlmd-upgrade-*-${{ github.run_attempt }}
+          path: evidence
+      - name: Compare migrated rows and report SQL round trips
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          for mode in cli-first startup-only; do
+            clean="evidence/mlmd-upgrade-$mode-$RUN_ATTEMPT"
+            resumed="evidence/mlmd-upgrade-$mode-resume-$RUN_ATTEMPT"
+            diff -u "$clean/completion-evidence.json" "$resumed/completion-evidence.json"
+            {
+              printf '### %s\n\n' "$mode"
+              jq -sr '
+                ["Attempt", "Seconds from invocation", "Engine SQL round trips", "Staging SELECTs before first write"],
+                ["Clean", .[0].migration_seconds, .[0].migration_sql.response_bearing_sql_commands,
+                  .[0].migration_sql.staging_verification_selects_before_first_write],
+                ["Resumed", .[1].migration_seconds, .[1].migration_sql.response_bearing_sql_commands,
+                  .[1].migration_sql.staging_verification_selects_before_first_write] |
+                map(tostring) | "| " + join(" | ") + " |"
+              ' "$clean/scale-summary.json" "$resumed/scale-summary.json" |
+                awk 'NR == 2 {print "| --- | ---: | ---: | ---: |"} {print}'
+              printf '\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done

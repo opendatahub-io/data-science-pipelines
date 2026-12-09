@@ -232,10 +232,24 @@ runs:
     - name: Set up Go
       uses: ./.github/actions/setup-go
 
+    - name: Set up uv for pod readiness
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+
+    - name: Create pod readiness environment
+      id: readiness-env
+      shell: bash
+      run: |
+        venv=$(mktemp -d "$RUNNER_TEMP/kfp-readiness.XXXXXX")
+        uv venv --managed-python --python 3.12 --seed "$venv"
+        echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"
+
     - name: Deploy Data Science Pipelines
       id: deploy-kfp
       shell: bash
       env:
+        KFP_READINESS_PYTHON: ${{ steps.readiness-env.outputs.python }}
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         OPERATOR_BRANCH: ${{ inputs.operator_branch || github.head_ref || github.ref_name }}

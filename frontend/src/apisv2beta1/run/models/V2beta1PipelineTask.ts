@@ -187,6 +187,12 @@ export interface V2beta1PipelineTask {
    * @memberof V2beta1PipelineTask
    */
   scope_path?: string;
+  /**
+   * ID of the source task whose result this task reused.
+   * @type {string}
+   * @memberof V2beta1PipelineTask
+   */
+  cached_task_id?: string;
 }
 
 /**
@@ -242,6 +248,7 @@ export function V2beta1PipelineTaskFromJSONTyped(
     outputs:
       json['outputs'] == null ? undefined : PipelineTaskInputOutputsFromJSON(json['outputs']),
     scope_path: json['scope_path'] == null ? undefined : json['scope_path'],
+    cached_task_id: json['cached_task_id'] == null ? undefined : json['cached_task_id'],
   };
 }
 
@@ -286,5 +293,6 @@ export function V2beta1PipelineTaskToJSONTyped(
     inputs: PipelineTaskInputOutputsToJSON(value['inputs']),
     outputs: PipelineTaskInputOutputsToJSON(value['outputs']),
     scope_path: value['scope_path'],
+    cached_task_id: value['cached_task_id'],
   };
 }
