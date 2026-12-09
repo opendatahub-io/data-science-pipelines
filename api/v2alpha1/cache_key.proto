@@ -33,6 +33,8 @@ message ContainerSpec {
   string image = 1;
   repeated string cmdArgs = 2;
   repeated string pvcNames = 3;
+  // Preserve order because a $(VAR) reference expands from prior entries.
+  repeated PipelineDeploymentConfig.PipelineContainerSpec.EnvVar env = 4;
 }
 
 message ArtifactNameList {
