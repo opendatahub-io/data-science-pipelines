@@ -29,6 +29,8 @@ type migrationDialect uint8
 const (
 	mysqlMigration migrationDialect = iota
 	mariaDBMigration
+	mariaDBAscendingMigration
+	mariaDBLegacyMigration
 	mysqlMigrationCollation     = "utf8mb4_0900_ai_ci"
 	mariaDBArtifactKeyCollation = "utf8mb4_unicode_nopad_ci"
 )
@@ -47,10 +49,24 @@ func migrationDialectForVersion(version string) (migrationDialect, error) {
 	}
 	var major, minor, patch int
 	_, err := fmt.Sscanf(strings.TrimPrefix(version, "5.5.5-"), "%d.%d.%d", &major, &minor, &patch)
-	if err != nil || major < 10 || major == 10 && (minor < 8 || minor == 8 && patch < 3) {
-		return mariaDBMigration, fmt.Errorf("MariaDB %q lacks required migration capabilities: use MariaDB 10.8.3 or newer for descending indexes", version)
+	if err != nil || major < 10 || major == 10 && (minor < 5 || minor == 5 && patch < 2) {
+		return mariaDBMigration, fmt.Errorf("MariaDB %q lacks required migration capabilities: use MariaDB 10.5.2 or newer for metadata lock inspection", version)
+	}
+	if major == 10 && (minor < 6 || minor == 6 && patch == 0) {
+		return mariaDBLegacyMigration, nil
+	}
+	if major == 10 && (minor < 8 || minor == 8 && patch < 3) {
+		return mariaDBAscendingMigration, nil
 	}
 	return mariaDBMigration, nil
+}
+
+func (dialect migrationDialect) isMariaDB() bool {
+	return dialect != mysqlMigration
+}
+
+func (dialect migrationDialect) ascendingCacheIndex() bool {
+	return dialect == mariaDBLegacyMigration || dialect == mariaDBAscendingMigration
 }
 
 //go:embed schema.sql
@@ -58,7 +74,10 @@ var schemaSQL string
 
 func (dialect migrationDialect) schemaStatements(runCollation string) []string {
 	schema := schemaSQL
-	if dialect == mariaDBMigration {
+	if dialect.ascendingCacheIndex() {
+		schema = strings.Replace(schema, "`CreatedAtInSec` DESC", "`CreatedAtInSec`", 1)
+	}
+	if dialect.isMariaDB() {
 		schema = strings.ReplaceAll(schema, mysqlMigrationCollation, "utf8mb4_unicode_ci")
 		schema = strings.ReplaceAll(schema, "ENGINE=InnoDB DEFAULT", "ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT")
 		// These two columns reference run_details.UUID and each other.
@@ -78,7 +97,7 @@ func (dialect migrationDialect) schemaStatements(runCollation string) []string {
 }
 
 func (dialect migrationDialect) qualifyInnoDBPageSize(ctx context.Context, db *gorm.DB) error {
-	if dialect != mariaDBMigration {
+	if !dialect.isMariaDB() {
 		return nil
 	}
 	var pageSize int
@@ -139,10 +158,14 @@ func (dialect migrationDialect) qualifyTaskSchema(ctx context.Context, db *gorm.
 	if err := dialect.qualifyColumns(ctx, db, table, columns); err != nil {
 		return err
 	}
+	cacheDirection := "D"
+	if dialect.ascendingCacheIndex() {
+		cacheDirection = "A"
+	}
 	if err := dialect.qualifyIndexes(ctx, db, table, map[string]string{
 		"PRIMARY": "0:UUID:A", "idx_tasks_uuid_run": "0:UUID:A,RunUUID:A",
 		"idx_tasks_logical_key": "0:LogicalKey:A",
-		"idx_task_cache_lookup": "1:Fingerprint:A,State:A,Namespace:A,CreatedAtInSec:D",
+		"idx_task_cache_lookup": "1:Fingerprint:A,State:A,Namespace:A,CreatedAtInSec:" + cacheDirection,
 	}); err != nil {
 		return err
 	}
@@ -155,7 +178,7 @@ func (dialect migrationDialect) qualifyTaskSchema(ctx context.Context, db *gorm.
 func (dialect migrationDialect) qualifyColumns(ctx context.Context, db *gorm.DB, table string, expected map[string]string) error {
 	query := `SELECT COLUMN_NAME, CONCAT(COLUMN_TYPE, IF(IS_NULLABLE='NO', ' NOT NULL', ''))
 		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?`
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		// MariaDB represents JSON as LONGTEXT with a column-level JSON_VALID check.
 		query = `SELECT c.COLUMN_NAME, CONCAT(CASE
 			WHEN c.COLUMN_TYPE REGEXP '^(int|bigint)[(][0-9]+[)]$' THEN c.DATA_TYPE
@@ -173,11 +196,21 @@ func (dialect migrationDialect) qualifyColumns(ctx context.Context, db *gorm.DB,
 
 func (dialect migrationDialect) qualifyIndexes(ctx context.Context, db *gorm.DB, table string, expected map[string]string) error {
 	visible := "IS_VISIBLE='YES'"
-	if dialect == mariaDBMigration {
+	direction := "COALESCE(COLLATION, '')"
+	if dialect.isMariaDB() {
 		visible = "IGNORED='NO' AND INDEX_TYPE='BTREE'"
+		if dialect == mariaDBLegacyMigration {
+			// Ignored indexes were added in MariaDB 10.6.
+			visible = "INDEX_TYPE='BTREE'"
+		}
+		if dialect == mariaDBMigration {
+			// A database upgraded from older MariaDB can retain the qualified
+			// ascending cache index. All other catalog attributes still match.
+			direction = "IF(INDEX_NAME='idx_task_cache_lookup' AND COLUMN_NAME='CreatedAtInSec' AND COLLATION='A', 'D', " + direction + ")"
+		}
 	}
 	query := `SELECT INDEX_NAME, CONCAT(NON_UNIQUE, ':',
-		GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, '<expression>'), ':', COALESCE(COLLATION, ''),
+		GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, '<expression>'), ':', ` + direction + `,
 			IF(SUB_PART IS NULL, '', CONCAT(':', SUB_PART)))
 			ORDER BY SEQ_IN_INDEX SEPARATOR ','))
 		FROM information_schema.STATISTICS
@@ -249,7 +282,7 @@ func (dialect migrationDialect) qualifyArtifactTable(ctx context.Context, db *go
 	}); err != nil {
 		return err
 	}
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		var collation string
 		if err := db.WithContext(ctx).Raw(`SELECT COLLATION_NAME FROM information_schema.COLUMNS
 			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='artifact_tasks' AND COLUMN_NAME='ArtifactKey'`).Row().Scan(&collation); err != nil {
@@ -272,7 +305,7 @@ func (dialect migrationDialect) qualifyArtifactTable(ctx context.Context, db *go
 }
 
 func (dialect migrationDialect) qualifyRunForeignKeyCollations(ctx context.Context, db *gorm.DB, table string) error {
-	if dialect != mariaDBMigration {
+	if !dialect.isMariaDB() {
 		return nil
 	}
 	const query = `SELECT child.COLLATION_NAME, parent.COLLATION_NAME

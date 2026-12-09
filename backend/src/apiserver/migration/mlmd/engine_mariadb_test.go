@@ -21,8 +21,11 @@ import (
 	"strings"
 	"testing"
 
+	apiv2beta1 "github.com/kubeflow/pipelines/backend/api/v2beta1/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -30,6 +33,7 @@ import (
 
 const (
 	mariaDBTestDSN           = "KFP_MLMD_MARIADB_TEST_DSN"
+	mariaDBLegacyTestDSN     = "KFP_MLMD_MARIADB_105_TEST_DSN"
 	mariaDBSmallPagesTestDSN = "KFP_MLMD_MARIADB_SMALL_PAGES_TEST_DSN"
 )
 
@@ -45,14 +49,21 @@ func releasedMariaDB(t *testing.T, dsnVariable string) (*sql.DB, string) {
 
 func restorePinnedReleaseDatabaseForMariaDB(t *testing.T, db *sql.DB) {
 	t.Helper()
-	_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
-	require.NoError(t, err)
-	dump := string(releaseFixtureFile(t, "source.sql"))
-	mlmdfixture.RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
+	mlmdfixture.RestoreReleasedMariaDBDatabase(t, db, string(releaseFixtureFile(t, "source.sql")))
 }
 
 func TestMariaDBReleasedSchemaMigration(t *testing.T) {
-	db, _ := releasedMariaDB(t, mariaDBTestDSN)
+	testMariaDBReleasedSchemaMigration(t, mariaDBTestDSN, "D")
+}
+
+func TestMariaDB105ReleasedSchemaMigration(t *testing.T) {
+	db := testMariaDBReleasedSchemaMigration(t, mariaDBLegacyTestDSN, "A")
+	assertMariaDBLatestCachedTask(t, db)
+}
+
+func testMariaDBReleasedSchemaMigration(t *testing.T, dsnVariable, cacheDirection string) *sql.DB {
+	t.Helper()
+	db, _ := releasedMariaDB(t, dsnVariable)
 	ctx := context.Background()
 	fixture := readMigrationFixture(t)
 	client := pinnedReleaseClient(t, fixture)
@@ -98,6 +109,10 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT INDEX_TYPE FROM information_schema.STATISTICS
 		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='artifact_tasks' AND INDEX_NAME='UniqueLink' LIMIT 1`).Scan(&indexType))
 	require.Equal(t, "BTREE", indexType)
+	var direction string
+	require.NoError(t, db.QueryRow(`SELECT COLLATION FROM information_schema.STATISTICS
+		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks' AND INDEX_NAME='idx_task_cache_lookup' AND COLUMN_NAME='CreatedAtInSec'`).Scan(&direction))
+	require.Equal(t, cacheDirection, direction)
 
 	for _, table := range []string{"tasks", "artifact_tasks"} {
 		var collation string
@@ -148,6 +163,90 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks_pre_migration'`).Scan(&backupCount))
 	require.Zero(t, backupCount)
+	return db
+}
+
+func assertMariaDBLatestCachedTask(t *testing.T, db *sql.DB) {
+	t.Helper()
+	const namespace = "mariadb-105-cache"
+	const fingerprint = "lookup-order"
+	rows, err := db.Query("SELECT UUID FROM tasks ORDER BY UUID LIMIT 3")
+	require.NoError(t, err)
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Len(t, ids, 3)
+	for i, timestamp := range []int64{11, 11, 10} {
+		_, err := db.Exec("UPDATE tasks SET Namespace=?, Fingerprint=?, State=?, CreatedAtInSec=? WHERE UUID=?",
+			namespace, fingerprint, apiv2beta1.PipelineTask_SUCCEEDED, timestamp, ids[i])
+		require.NoError(t, err)
+	}
+	store := storage.NewTaskStore(db, nil, nil, dialect.NewDBDialect("mysql"))
+	task, err := store.FindLatestCachedTask(namespace, fingerprint)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	require.Equal(t, ids[1], task.UUID)
+}
+
+func TestMariaDB105ResumesInterruptedTaskSwap(t *testing.T) {
+	db, _ := releasedMariaDB(t, mariaDBLegacyTestDSN)
+	ctx := t.Context()
+	fixture := readMigrationFixture(t)
+	source := pinnedReleaseClient(t, fixture)
+	options := fixtureMigrationOptions
+	options.MultiUser = true
+
+	for _, statement := range []string{
+		"CREATE TABLE released_tasks LIKE tasks",
+		"INSERT INTO released_tasks SELECT * FROM tasks",
+	} {
+		_, err := db.Exec(statement)
+		require.NoError(t, err)
+	}
+	want, err := mlmd.Migrate(ctx, source, db, options)
+	require.NoError(t, err)
+	// Model a crash after the first rename, with the original and staged
+	// tables intact and the canonical name absent.
+	for _, statement := range []string{
+		"DROP TABLE artifact_tasks",
+		"DROP TABLE artifacts",
+		"DROP TABLE mlmd_migration_complete",
+		"RENAME TABLE tasks TO tasks_migration_tmp",
+		"DELETE FROM tasks_migration_tmp",
+		"RENAME TABLE released_tasks TO tasks_pre_migration",
+		"UPDATE mlmd_migration_state SET TaskSwapPrepared=0 WHERE ID=1",
+	} {
+		_, err := db.Exec(statement)
+		require.NoError(t, err)
+	}
+	_, err = mlmd.Migrate(ctx, source, db, options)
+	require.ErrorContains(t, err, "tasks table is missing")
+	var count int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks_pre_migration").Scan(&count))
+	require.Equal(t, releasedLegacyTaskCount, count)
+
+	_, err = db.Exec("UPDATE mlmd_migration_state SET TaskSwapPrepared=1 WHERE ID=1")
+	require.NoError(t, err)
+	state, err := mlmd.ClassifyStartup(ctx, db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.MigrationRequired, state)
+	_, err = mlmd.Migrate(ctx, nil, db, options)
+	require.ErrorContains(t, err, "original database engine and MLMD source")
+
+	got, err := mlmd.Migrate(ctx, source, db, options)
+	require.NoError(t, err)
+	require.Equal(t, want.Tasks, got.Tasks)
+	require.Equal(t, want.Artifacts, got.Artifacts)
+	require.Equal(t, want.Links, got.Links)
+	state, err = mlmd.ClassifyStartup(ctx, db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.Native, state)
 }
 
 func TestMariaDBMigrationRejectsCrossSchemaForeignKey(t *testing.T) {

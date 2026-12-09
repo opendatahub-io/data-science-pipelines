@@ -768,9 +768,10 @@ test password. The reproducer covers the original snapshot and a variant with
 a 240-character task name. The [migration TLS setting](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#mlmd-connection-configuration)
 applies to the migrator's MLMD gRPC endpoint.
 
-Backend presubmit also runs the migration engine against MariaDB 10.11. To
-run that coverage locally, point `KFP_MLMD_MARIADB_TEST_DSN` at a disposable
-MariaDB server over loopback. Start it with `--performance-schema=ON` and
+Backend presubmit tests released-schema migration, task swap recovery, writer
+fencing, and API startup on MariaDB 10.5.29. It also tests the migration engine
+on MariaDB 10.11. To run the 10.11 coverage locally, point
+`KFP_MLMD_MARIADB_TEST_DSN` at a disposable MariaDB 10.11 server over loopback. Start it with `--performance-schema=ON` and
 enable the `wait/lock/metadata/sql/mdl` instrument. Use an account with
 `PROCESS` and permission to create and drop test databases.
 
@@ -779,9 +780,33 @@ export KFP_MLMD_MARIADB_TEST_DSN='root:kfp_test@tcp(127.0.0.1:3307)/?parseTime=t
 go test ./backend/src/apiserver/migration/mlmd -run '^TestMariaDB' -count=1 -v
 ```
 
-The migration requires MariaDB 10.8.3 or later, with InnoDB pages of at least
-16 KiB for the migration indexes. It uses the existing `run_details.UUID`
-collation for the new `RunUUID` foreign-key columns and preserves trailing
+The migration supports MariaDB 10.5 with metadata lock inspection (available
+starting in 10.5.2) and InnoDB pages of at least 16 KiB. On MariaDB versions
+without descending indexes the migration creates an ascending cache index.
+The cache query still selects the newest eligible task with its existing
+tie-break.
+
+Before MariaDB 10.6.1 the task-table rename can be interrupted by a database
+crash. The migrator records the planned swap in its durable state and retains
+the original tasks. If the original and staging tables are intact and the
+canonical name is missing, rerun the migration with the original MLMD source
+and the writer fence still in place. The migrator validates both tables and
+restores the original name before repeating the copy. A missing checkpoint or
+an inconsistent catalog requires operator recovery from the verified backup.
+API startup likewise retries the installation identity conversion when it
+finds both the original and staged identity tables after an interrupted rename.
+
+For local 10.5 tests, set `KFP_MLMD_MARIADB_105_TEST_DSN` to a disposable
+10.5.29 server configured with the same metadata lock instrumentation and
+permissions. Set `KFP_MLMD_MARIADB_TEST_DSN` to the same value to exercise the
+shared writer-fence test on 10.5.
+
+```bash
+go test ./backend/src/apiserver/migration/mlmd ./backend/src/apiserver/client_manager \
+  -run '^(TestMariaDB105|TestMariaDBWriterFenceOperatorProcedure|TestMLMDMariaDB105)' -count=1 -v
+```
+
+On MariaDB the migration uses the existing `run_details.UUID` collation for the new `RunUUID` foreign-key columns and preserves trailing
 spaces in artifact keys. If a previous preview created `artifact_tasks` with
 an incompatible collation, restore the pre-migration database and rerun with
 the current image.

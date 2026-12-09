@@ -125,8 +125,17 @@ func TestMLMDReleasedStartup(t *testing.T) {
 
 func restoreReleasedStartupFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	restoreReleasedStartupFixtureForEngine(t, db, false)
+}
+
+func restoreReleasedStartupFixtureForEngine(t *testing.T, db *sql.DB, mariaDB bool) {
+	t.Helper()
 	dump, err := os.ReadFile("../migration/mlmd/testdata/release_218/source.sql")
 	require.NoError(t, err)
+	if mariaDB {
+		mlmdfixture.RestoreReleasedMariaDBDatabase(t, db, string(dump))
+		return
+	}
 	mlmdfixture.RestoreReleasedKFPDatabase(t, db, string(dump))
 }
 

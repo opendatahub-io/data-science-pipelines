@@ -33,9 +33,10 @@ const (
 )
 
 type startupCatalog struct {
-	state       StartupState
-	tables      map[string]bool
-	legacyTasks bool
+	state               StartupState
+	tables              map[string]bool
+	legacyTasks         bool
+	taskSwapInterrupted bool
 }
 
 type schemaReader interface {
@@ -95,6 +96,16 @@ func classifyStartup(ctx context.Context, db schemaReader, dialect string) (star
 	backup, staging := tables["tasks_pre_migration"], tables["tasks_migration_tmp"]
 	hasProgress := backup || staging || tables["mlmd_migration_state"] || tables["mlmd_migration_complete"]
 	if !tables["tasks"] {
+		if dialect == "mysql" && backup && staging && tables["run_details"] && tables["mlmd_migration_state"] &&
+			!tables["artifacts"] && !tables["artifact_tasks"] && !tables["mlmd_migration_complete"] {
+			prepared, err := taskSwapPrepared(ctx, db)
+			if err != nil {
+				return startupCatalog{}, err
+			}
+			if prepared {
+				return startupCatalog{state: MigrationRequired, tables: tables, taskSwapInterrupted: true}, nil
+			}
+		}
 		if hasProgress || tables["run_details"] || tables["artifacts"] || tables["artifact_tasks"] {
 			return startupCatalog{}, fmt.Errorf("tasks table is missing from an existing KFP schema; inspect or restore it before startup")
 		}

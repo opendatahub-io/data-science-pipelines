@@ -42,7 +42,12 @@ func transferColumnExists(ctx context.Context, db transferSQL, table, column str
 
 func qualifyTransferColumn(ctx context.Context, db transferSQL, table, column, expectedType string) error {
 	var actualType string
-	if err := db.QueryRowContext(ctx, "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?", table, column).Scan(&actualType); err != nil {
+	// Older MariaDB versions include an integer display width in COLUMN_TYPE.
+	// Preserve the unsigned requirement and reject other modifiers.
+	const query = `SELECT CASE WHEN COLUMN_TYPE REGEXP '^tinyint[(][0-9]+[)] unsigned$'
+		THEN 'tinyint unsigned' ELSE COLUMN_TYPE END
+		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?`
+	if err := db.QueryRowContext(ctx, query, table, column).Scan(&actualType); err != nil {
 		return fmt.Errorf("inspect %s.%s: %w", table, column, err)
 	}
 	if !strings.EqualFold(actualType, expectedType) {
@@ -148,10 +153,31 @@ func reconcileLegacyTransferIdentityLocked(ctx context.Context, db transferSQL, 
 		return err
 	}
 	if !legacy && !native {
-		if backup {
-			return fmt.Errorf("transfer identity backup exists without a current table; restore the database backup")
+		if !backup {
+			return nil
 		}
-		return nil
+		// Older MariaDB can stop after the first rename. Require both
+		// qualified tables, then retry the normal copy from the original.
+		staged, err := transferTableExists(ctx, db, "transfer_identities_migration_tmp")
+		if err != nil {
+			return err
+		}
+		if !staged {
+			return fmt.Errorf("transfer identity backup exists without a current or staged table; restore the database backup")
+		}
+		if err := qualifyTransferTable(ctx, db, "transfer_identities_pre_migration", "ID", "tinyint unsigned", "varchar(36)"); err != nil {
+			return err
+		}
+		if err := qualifyTransferTable(ctx, db, "transfer_identities_migration_tmp", "Key", "varchar(32)", "varchar(64)"); err != nil {
+			return err
+		}
+		if err := checkFence(); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, "RENAME TABLE transfer_identities_pre_migration TO transfer_identities"); err != nil {
+			return err
+		}
+		legacy, backup = true, false
 	}
 	if legacy && backup {
 		return fmt.Errorf("legacy transfer_identities and its backup both exist; inspect the partial upgrade")

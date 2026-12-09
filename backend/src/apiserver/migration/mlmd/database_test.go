@@ -33,14 +33,18 @@ func TestMigrationDialectForVersion(t *testing.T) {
 		{version: "5.5.5-10.11.20-MariaDB-ubu2204", want: mariaDBMigration},
 		{version: "11.4.10-MariaDB", want: mariaDBMigration},
 		{version: "10.8.3-MariaDB", want: mariaDBMigration},
-		{version: "10.8.0-MariaDB", want: mariaDBMigration, unsupported: true},
-		{version: "10.6.24-MariaDB", want: mariaDBMigration, unsupported: true},
+		{version: "10.8.0-MariaDB", want: mariaDBAscendingMigration},
+		{version: "10.6.24-MariaDB", want: mariaDBAscendingMigration},
+		{version: "10.6.0-MariaDB", want: mariaDBLegacyMigration},
+		{version: "10.5.29-MariaDB", want: mariaDBLegacyMigration},
+		{version: "5.5.5-10.5.2-MariaDB", want: mariaDBLegacyMigration},
+		{version: "10.5.1-MariaDB", want: mariaDBMigration, unsupported: true},
 	} {
 		t.Run(tt.version, func(t *testing.T) {
 			dialect, err := migrationDialectForVersion(tt.version)
 			require.Equal(t, tt.want, dialect)
 			if tt.unsupported {
-				require.ErrorContains(t, err, "descending indexes")
+				require.ErrorContains(t, err, "metadata lock inspection")
 				return
 			}
 			require.NoError(t, err)

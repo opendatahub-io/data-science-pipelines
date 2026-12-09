@@ -125,7 +125,7 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect mig
 		column := "`" + name + "`"
 		predicate, placeholder := "BINARY "+column+" <=> BINARY ?", "?"
 		switch {
-		case stream.json[name] && dialect == mariaDBMigration:
+		case stream.json[name] && dialect.isMariaDB():
 			// An empty string cannot represent a JSON document.
 			jsonMismatches = append(jsonMismatches, "IF("+predicate+", NULL, BINARY COALESCE("+column+", ''))")
 			jsonColumns = append(jsonColumns, index)

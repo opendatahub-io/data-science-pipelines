@@ -75,12 +75,21 @@ func runMigrationStartup(t *testing.T, settings map[string]any, timeout time.Dur
 }
 
 func TestMLMDStartupMigrationAndNativeRestart(t *testing.T) {
-	dsn := os.Getenv("KFP_MLMD_MYSQL_TEST_DSN")
+	testMLMDStartupMigrationAndNativeRestart(t, "KFP_MLMD_MYSQL_TEST_DSN", false)
+}
+
+func TestMLMDMariaDB105StartupMigrationAndNativeRestart(t *testing.T) {
+	testMLMDStartupMigrationAndNativeRestart(t, "KFP_MLMD_MARIADB_105_TEST_DSN", true)
+}
+
+func testMLMDStartupMigrationAndNativeRestart(t *testing.T, dsnVariable string, mariaDB bool) {
+	t.Helper()
+	dsn := os.Getenv(dsnVariable)
 	if dsn == "" {
-		t.Skip("set KFP_MLMD_MYSQL_TEST_DSN to a disposable loopback MySQL service")
+		t.Skipf("set %s to a disposable loopback database service", dsnVariable)
 	}
 	db, settings := releasedStartupDatabase(t, dsn)
-	restoreReleasedStartupFixture(t, db)
+	restoreReleasedStartupFixtureForEngine(t, db, mariaDB)
 	// This test covers startup routing and completion. The migration package's
 	// released-source tests cover nonempty graph conversion.
 	_, err := db.Exec("DELETE FROM tasks")
@@ -358,6 +367,19 @@ func TestLegacyTransferIdentityResume(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set KFP_MLMD_MYSQL_TEST_DSN to a disposable loopback MySQL service")
 	}
+	testLegacyTransferIdentityResume(t, dsn, false)
+}
+
+func TestMLMDMariaDB105TransferIdentityResume(t *testing.T) {
+	dsn := os.Getenv("KFP_MLMD_MARIADB_105_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set KFP_MLMD_MARIADB_105_TEST_DSN to a disposable loopback MariaDB 10.5 service")
+	}
+	testLegacyTransferIdentityResume(t, dsn, true)
+}
+
+func testLegacyTransferIdentityResume(t *testing.T, dsn string, interruptedSwap bool) {
+	t.Helper()
 	db, _ := releasedStartupDatabase(t, dsn)
 	_, err := db.Exec("CREATE TABLE transfer_identities (ID tinyint unsigned NOT NULL PRIMARY KEY, UUID varchar(36) NOT NULL) ENGINE=InnoDB")
 	require.NoError(t, err)
@@ -368,6 +390,10 @@ func TestLegacyTransferIdentityResume(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec("INSERT INTO transfer_identities_migration_tmp (`Key`,UUID) VALUES ('installation',?)", identity)
 	require.NoError(t, err)
+	if interruptedSwap {
+		_, err := db.Exec("RENAME TABLE transfer_identities TO transfer_identities_pre_migration")
+		require.NoError(t, err)
+	}
 	require.NoError(t, reconcileLegacyTransferIdentity(context.Background(), db, nil))
 	_, err = db.Exec("CREATE TABLE transfer_identities_pre_migration (ID tinyint unsigned NOT NULL PRIMARY KEY, UUID varchar(36) NOT NULL) ENGINE=InnoDB")
 	require.NoError(t, err)

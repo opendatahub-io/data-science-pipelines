@@ -57,7 +57,7 @@ func (dialect migrationDialect) qualifyLegacyCutover(ctx context.Context, db *go
 	}
 	collationQualified := collation == mysqlMigrationCollation
 	collationRequirement := "utf8mb4/" + mysqlMigrationCollation
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		// The catalog supplies a SQL identifier used in the new foreign-key columns.
 		collationQualified = collationIdentifier.MatchString(collation)
 		collationRequirement = "an utf8mb4 collation"
@@ -80,7 +80,7 @@ func (dialect migrationDialect) qualifyLegacyCutover(ctx context.Context, db *go
 	if !checks {
 		return "", fmt.Errorf("migration requires foreign_key_checks=ON")
 	}
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		if err := db.Raw("SELECT @@SESSION.check_constraint_checks").Row().Scan(&checks); err != nil {
 			return "", fmt.Errorf("inspect migration session check_constraint_checks: %w", err)
 		}
@@ -94,7 +94,7 @@ func (dialect migrationDialect) qualifyLegacyCutover(ctx context.Context, db *go
 func (dialect migrationDialect) rejectInboundLegacyForeignKeys(ctx context.Context, db *gorm.DB, legacyTable string) error {
 	// KEY_COLUMN_USAGE can omit dependencies in child schemas the account cannot see.
 	catalog := "INNODB_FOREIGN"
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		catalog = "INNODB_SYS_FOREIGN"
 	}
 	query := `SELECT ID, FOR_NAME
@@ -143,7 +143,7 @@ func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db
 			AND NOT (OWNER_THREAD_ID <=> PS_CURRENT_THREAD_ID())
 		ORDER BY OBJECT_NAME LIMIT 1
 	)`
-	if dialect == mariaDBMigration {
+	if dialect.isMariaDB() {
 		query = strings.Replace(query, "PS_CURRENT_THREAD_ID()",
 			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
 	}
@@ -257,7 +257,7 @@ func (dialect migrationDialect) legacyTaskSize(ctx context.Context, connection *
 		WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME IN ('tasks', 'tasks_pre_migration')
 		ORDER BY t.TABLE_NAME = 'tasks_pre_migration' DESC LIMIT 1`
 	var table string
-	if err := connection.QueryRowContext(ctx, query).Scan(&table, &size, &legacy); err != nil || !legacy || dialect != mariaDBMigration {
+	if err := connection.QueryRowContext(ctx, query).Scan(&table, &size, &legacy); err != nil || !legacy || !dialect.isMariaDB() {
 		return size, legacy, err
 	}
 	// Persistent row statistics can miss newly allocated off-page values.

@@ -445,15 +445,6 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	if err != nil {
 		return report, err
 	}
-	schema, err := dialect.inspectMigrationSchema(ctx, db, catalog)
-	if err != nil {
-		return report, err
-	}
-	if catalog.state == Native {
-		phase.next("validate")
-		err = countNativeRows(ctx, db, &report)
-		return report, err
-	}
 	checkFence := func() error {
 		if gate != nil {
 			gate.Database = connection
@@ -462,6 +453,30 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			}
 		}
 		return nil
+	}
+	if catalog.taskSwapInterrupted {
+		if dialect != mariaDBLegacyMigration || source == nil {
+			return report, errors.New("interrupted MariaDB task swap requires the original database engine and MLMD source")
+		}
+		if err := checkFence(); err != nil {
+			return report, err
+		}
+		if err := dialect.restoreInterruptedTaskSwap(ctx, db); err != nil {
+			return report, err
+		}
+		catalog, err = classifyStartup(ctx, connection, "mysql")
+		if err != nil {
+			return report, err
+		}
+	}
+	schema, err := dialect.inspectMigrationSchema(ctx, db, catalog)
+	if err != nil {
+		return report, err
+	}
+	if catalog.state == Native {
+		phase.next("validate")
+		err = countNativeRows(ctx, db, &report)
+		return report, err
 	}
 	if err := checkFence(); err != nil {
 		return report, err
@@ -661,7 +676,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			if err := dialect.checkTaskSwapMetadataLocks(ctx, db); err != nil {
 				return report, err
 			}
-			if err := db.WithContext(ctx).Exec("RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks").Error; err != nil {
+			if err := dialect.swapTasks(ctx, db); err != nil {
 				return report, err
 			}
 		} else if err := dialect.syncTasks(ctx, db, "tasks", plan, false); err != nil {
@@ -779,6 +794,9 @@ type migrationSchema struct {
 }
 
 func (dialect migrationDialect) inspectMigrationSchema(ctx context.Context, db *gorm.DB, catalog startupCatalog) (migrationSchema, error) {
+	if catalog.taskSwapInterrupted {
+		return migrationSchema{}, errors.New("MariaDB task swap was interrupted; rerun the fenced migration with the original MLMD endpoint")
+	}
 	if catalog.state == Fresh {
 		return migrationSchema{}, errors.New("KFP tasks table is missing. Verify the destination database. For a fresh installation, start the KFP API server to initialize the schema")
 	}

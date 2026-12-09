@@ -29,6 +29,14 @@ import (
 	"google.golang.org/grpc"
 )
 
+// RestoreReleasedMariaDBDatabase replays the MySQL release dump with MariaDB collations.
+func RestoreReleasedMariaDBDatabase(t testing.TB, db *sql.DB, dump string) {
+	t.Helper()
+	_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
+	require.NoError(t, err)
+	RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
+}
+
 // RestoreReleasedKFPDatabase replays the KFP section of the release dump on one session.
 func RestoreReleasedKFPDatabase(t testing.TB, db *sql.DB, dump string) {
 	t.Helper()
