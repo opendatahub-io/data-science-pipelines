@@ -253,7 +253,7 @@ Without `--label-filter`, `gpu`-labeled E2E tests run as well (they request acce
 
 **E2E label filters (product vs Kind):**
 
-- Smoke: Kind CI uses `--label-filter='smoke && !disconnected'`; product Smoke lanes use `smoke` (air-gap duplicates use `disconnected`).
+- Smoke: Kind CI uses `--label-filter='smoke && !disconnected'`; product Smoke lanes use `smoke` (air-gap duplicates use `disconnected`). On air-gapped clusters the E2E suite also skips any spec not labeled `disconnected` (`backend/test/end2end/disconnected_guard.go`), so compound filters cannot pull non-air-gap-safe specs onto the lane; pass exactly `smoke` there because Ginkgo `,` is OR and `FullRegression, smoke` selects every spec carrying `FullRegression` (today the whole suite).
 - Tier1: Product E2E uses bare `--label-filter=Tier1` (essential sweep + explicit Tier1 IRs + integration/Ray on OpenShift). Kind Tier1 uses `--label-filter='Tier1 && !integration'` (no Ray CRD on Kind). IRs that multi-user **`E2ECritical`** jobs still need carry **`E2ECritical`** plus **`smoke`** or **`Tier1`** on the same spec.
 
 **API label filters (product):**

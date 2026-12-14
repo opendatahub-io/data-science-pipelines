@@ -145,6 +145,13 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
+	// Skip non-air-gap-safe specs first, so skipped specs do no cluster work
+	// (including the Experiment creation below). Keeping the guard in the same
+	// node makes the ordering deterministic instead of relying on Go file
+	// initialization order across separate BeforeEach registrations.
+	if shouldSkipOnDisconnected(CurrentSpecReport().Labels(), *config.DisconnectedCluster) {
+		Skip("air-gapped cluster: spec is not labeled 'disconnected'")
+	}
 
 	// Create Experiment so that we can use it to associate pipeline runs with
 	experimentName := fmt.Sprintf("E2EExperiment-%s", strconv.FormatInt(time.Now().UnixNano(), 10))
