@@ -1,7 +1,6 @@
 package cacheutils
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -16,6 +15,24 @@ import (
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+func TestAutomaticFingerprintMatchesReleasedEnvironmentEncoding(t *testing.T) {
+	container := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+		Image: "image",
+		Env: []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{
+			{Name: "PORT", Value: "80"},
+			{Name: "ADDRESS", Value: "localhost:$(PORT)"},
+		},
+	}
+	fingerprint, err := AutomaticFingerprint(nil, nil, container, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "a6434808a9ed127868e4ad98bb2b848fabaf7f7ca89bc1e77c6131584fff853a", fingerprint)
+
+	container.Env[0], container.Env[1] = container.Env[1], container.Env[0]
+	reorderedFingerprint, err := AutomaticFingerprint(nil, nil, container, nil, nil)
+	require.NoError(t, err)
+	require.NotEqual(t, fingerprint, reorderedFingerprint)
+}
 
 func TestGenerateCacheKey(t *testing.T) {
 
@@ -218,11 +235,9 @@ func TestGenerateCacheKey(t *testing.T) {
 			wantErr: false,
 		},
 	}
-	cacheClient, err := NewClient("ml-pipeline.kubeflow", "8887", false, &tls.Config{})
-	require.NoError(t, err)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := cacheClient.GenerateCacheKey(test.executorInputInputs, test.executorInputOutputs, test.outputParametersTypeMap, test.cmdArgs, test.image, test.pvcNames)
+			got, err := GenerateCacheKey(test.executorInputInputs, test.executorInputOutputs, test.outputParametersTypeMap, test.cmdArgs, test.image, test.pvcNames, nil)
 			if (err != nil) != test.wantErr {
 				t.Errorf("GenerateCacheKey() error = %v", err)
 				return
@@ -339,13 +354,11 @@ func TestGenerateFingerPrint(t *testing.T) {
 			fingerPrint: "3d9a2a778fa3174c6cfc6e639c507c265b5f21ef6e5b1dd70b236462cc6da464",
 		},
 	}
-	cacheClient, err := NewClient("ml-pipeline.kubeflow", "8887", false, &tls.Config{})
-	require.NoError(t, err)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fingerPrint, err := cacheClient.GenerateFingerPrint(cacheKey)
+			fingerPrint, err := GenerateFingerPrint(cacheKey)
 			assert.Nil(t, err)
-			testFingerPrint, err := cacheClient.GenerateFingerPrint(test.cacheKey)
+			testFingerPrint, err := GenerateFingerPrint(test.cacheKey)
 			assert.Nil(t, err)
 			assert.Equal(t, fingerPrint == testFingerPrint, test.wantEqual)
 			assert.Equal(t, test.fingerPrint, testFingerPrint)
@@ -409,16 +422,13 @@ func TestGenerateFingerPrint_ConsidersPVCNames(t *testing.T) {
 		},
 	}
 
-	cacheClient, err := NewClient("ml-pipeline.kubeflow", "8887", false, &tls.Config{})
+	baseFP, err := GenerateFingerPrint(base)
 	require.NoError(t, err)
-
-	baseFP, err := cacheClient.GenerateFingerPrint(base)
+	withPVCsFP, err := GenerateFingerPrint(withPVCs)
 	require.NoError(t, err)
-	withPVCsFP, err := cacheClient.GenerateFingerPrint(withPVCs)
+	samePVCsFP, err := GenerateFingerPrint(samePVCs)
 	require.NoError(t, err)
-	samePVCsFP, err := cacheClient.GenerateFingerPrint(samePVCs)
-	require.NoError(t, err)
-	differentPVCsFP, err := cacheClient.GenerateFingerPrint(differentPVCs)
+	differentPVCsFP, err := GenerateFingerPrint(differentPVCs)
 	require.NoError(t, err)
 
 	// PVC names should affect the fingerprint when present

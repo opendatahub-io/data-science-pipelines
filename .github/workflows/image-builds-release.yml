@@ -33,6 +33,49 @@ on:
         description: 'Dry run mode - build images without pushing to registry or creating tags.'
         required: false
 jobs:
+  package-migration-cli:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-latest
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.src_branch }}
+          persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-go
+      - name: Build, verify, and archive the untagged migration CLI
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/release-migration-cli"
+          bash .github/resources/scripts/build-mlmd-migrate.sh "$output/mlmd-migrate" "$output"
+          go version -m "$output/mlmd-migrate" > "$output/build-info.txt"
+          grep -Eq '^[[:space:]]+build[[:space:]]+GOOS=linux$' "$output/build-info.txt"
+          grep -Eq "^[[:space:]]+build[[:space:]]+GOARCH=$ARCHITECTURE$" "$output/build-info.txt"
+          grep -Eq "^[[:space:]]+build[[:space:]]+vcs.revision=$SOURCE_SHA$" "$output/build-info.txt"
+          grep -Eq '^[[:space:]]+build[[:space:]]+vcs.modified=false$' "$output/build-info.txt"
+          (cd "$output" && sha256sum mlmd-migrate > SHA256SUMS)
+          tar -czf "$RUNNER_TEMP/mlmd-migrate-linux-$ARCHITECTURE.tar.gz" \
+            -C "$output" mlmd-migrate SHA256SUMS build-info.txt cli-release-eligibility.log cli-preflight.log
+      - name: Upload migration CLI for the backend release
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mlmd-migrate-linux-${{ matrix.architecture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mlmd-migrate-linux-${{ matrix.architecture }}.tar.gz
+          if-no-files-found: error
+
   build-images-for-release:
     strategy:
       fail-fast: true
@@ -68,12 +111,6 @@ jobs:
           - name: kfp-cache-server
             dockerfile: backend/Dockerfile.cacheserver
             context: .
-          - name: kfp-metadata-envoy
-            dockerfile: third_party/metadata_envoy/Dockerfile
-            context: .
-          - name: kfp-metadata-writer
-            dockerfile: backend/metadata_writer/Dockerfile
-            context: .
           - name: kfp-inverse-proxy-agent
             dockerfile: proxy/Dockerfile
             context: ./proxy
@@ -87,9 +124,6 @@ jobs:
             platform: linux/arm64
 
         exclude:
-          - image: { name: kfp-metadata-writer }
-            arch: { arch_name: arm64 }
-
           - image: { name: kfp-inverse-proxy-agent }
             arch: { arch_name: arm64 }
 
@@ -126,8 +160,6 @@ jobs:
           - image: kfp-driver
           - image: kfp-cache-deployer
           - image: kfp-cache-server
-          - image: kfp-metadata-writer
-          - image: kfp-metadata-envoy
           - image: kfp-inverse-proxy-agent
     uses: ./.github/workflows/create-manifest.yml
     secrets: inherit

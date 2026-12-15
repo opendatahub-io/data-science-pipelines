@@ -1,154 +1,20 @@
 package cacheutils
 
 import (
-	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
-
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/cachekey"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
-	api "github.com/kubeflow/pipelines/backend/api/v1beta1/go_client"
 )
 
-const (
-	// MaxGRPCMessageSize contains max grpc message size supported by the client
-	MaxClientGRPCMessageSize = 100 * 1024 * 1024
-	// The endpoint uses Kubernetes service DNS name with namespace:
-	// https://kubernetes.io/docs/concepts/services-networking/service/#dns
-)
-
-type Client interface {
-	GetExecutionCache(fingerPrint, pipelineName, namespace string) (string, error)
-	CreateExecutionCache(ctx context.Context, task *api.Task) error
-	GenerateCacheKey(
-		inputs *pipelinespec.ExecutorInput_Inputs,
-		outputs *pipelinespec.ExecutorInput_Outputs,
-		outputParametersTypeMap map[string]string,
-		cmdArgs []string, image string,
-		pvcNames []string,
-	) (*cachekey.CacheKey, error)
-	GenerateFingerPrint(cacheKey *cachekey.CacheKey) (string, error)
-}
-
-type disabledCacheClient struct{}
-
-var _ Client = &disabledCacheClient{}
-
-func (d disabledCacheClient) GenerateCacheKey(
-	*pipelinespec.ExecutorInput_Inputs,
-	*pipelinespec.ExecutorInput_Outputs,
-	map[string]string,
-	[]string,
-	string,
-	[]string,
-) (*cachekey.CacheKey, error) {
-	panic("GenerateCacheKey is not supposed to be called when cache is disabled")
-}
-
-func (d disabledCacheClient) GenerateFingerPrint(*cachekey.CacheKey) (string, error) {
-	panic("GenerateFingerPrint is not supposed to be called when cache is disabled")
-}
-
-func (d disabledCacheClient) GetExecutionCache(string, string, string) (string, error) {
-	panic("GetExecutionCache is not supposed to be called when cache is disabled")
-}
-
-func (d disabledCacheClient) CreateExecutionCache(context.Context, *api.Task) error {
-	panic("CreateExecutionCache is not supposed to be called when cache is disabled")
-}
-
-// Client is an KFP service client.
-type client struct {
-	svc api.TaskServiceClient
-}
-
-var _ Client = &client{}
-
-// NewClient creates a Client.
-func NewClient(mlPipelineServerAddress string, mlPipelineServerPort string, cacheDisabled bool, tlsCfg *tls.Config) (Client, error) {
-	if cacheDisabled {
-		return &disabledCacheClient{}, nil
-	}
-
-	creds := insecure.NewCredentials()
-	if tlsCfg != nil {
-		creds = credentials.NewTLS(tlsCfg)
-	}
-	cacheEndPoint := mlPipelineServerAddress + ":" + mlPipelineServerPort
-	glog.Infof("Connecting to cache endpoint %s", cacheEndPoint)
-	conn, err := grpc.NewClient(
-		cacheEndPoint,
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxClientGRPCMessageSize)),
-		grpc.WithTransportCredentials(creds),
-	)
-
-	if err != nil {
-		return nil, fmt.Errorf("metadata.NewClient() failed: %w", err)
-	}
-
-	return &client{
-		svc: api.NewTaskServiceClient(conn),
-	}, nil
-}
-
-func (c *client) GetExecutionCache(fingerPrint, pipelineName, namespace string) (string, error) {
-	fingerPrintPredicate := &api.Predicate{
-		Op:    api.Predicate_EQUALS,
-		Key:   "fingerprint",
-		Value: &api.Predicate_StringValue{StringValue: fingerPrint},
-	}
-	pipelineNamePredicate := &api.Predicate{
-		Op:    api.Predicate_EQUALS,
-		Key:   "pipelineName",
-		Value: &api.Predicate_StringValue{StringValue: pipelineName},
-	}
-	namespacePredicate := &api.Predicate{
-		Op:    api.Predicate_EQUALS,
-		Key:   "namespace",
-		Value: &api.Predicate_StringValue{StringValue: namespace},
-	}
-	filter := api.Filter{Predicates: []*api.Predicate{fingerPrintPredicate, pipelineNamePredicate, namespacePredicate}}
-
-	taskFilterJson, err := protojson.Marshal(&filter)
-	if err != nil {
-		return "", fmt.Errorf("failed to convert filter into JSON: %w", err)
-	}
-	listTasksReuqest := &api.ListTasksRequest{Filter: string(taskFilterJson), SortBy: "created_at desc", PageSize: 1}
-	listTasksResponse, err := c.svc.ListTasksV1(context.Background(), listTasksReuqest)
-	if err != nil {
-		return "", fmt.Errorf("failed to list tasks: %w", err)
-	}
-	tasks := listTasksResponse.Tasks
-	if len(tasks) == 0 {
-		return "", nil
-	} else {
-		return tasks[0].GetMlmdExecutionID(), nil
-	}
-}
-
-func (c *client) CreateExecutionCache(ctx context.Context, task *api.Task) error {
-	req := &api.CreateTaskRequest{
-		Task: task,
-	}
-	_, err := c.svc.CreateTaskV1(ctx, req)
-	if err != nil {
-		return fmt.Errorf("failed to create task: %w", err)
-	}
-	return nil
-}
-
-func (c *client) GenerateFingerPrint(cacheKey *cachekey.CacheKey) (string, error) {
+func GenerateFingerPrint(cacheKey *cachekey.CacheKey) (string, error) {
 	cacheKeyJsonBytes, err := protojson.Marshal(cacheKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal cache key with protojson: %w", err)
@@ -170,12 +36,13 @@ func (c *client) GenerateFingerPrint(cacheKey *cachekey.CacheKey) (string, error
 	return executionHashKey, nil
 }
 
-func (c *client) GenerateCacheKey(
+func GenerateCacheKey(
 	inputs *pipelinespec.ExecutorInput_Inputs,
 	outputs *pipelinespec.ExecutorInput_Outputs,
 	outputParametersTypeMap map[string]string,
 	cmdArgs []string, image string,
 	pvcNames []string,
+	env []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar,
 ) (*cachekey.CacheKey, error) {
 	cacheKey := cachekey.CacheKey{
 		InputArtifactNames:   make(map[string]*cachekey.ArtifactNameList),
@@ -187,7 +54,11 @@ func (c *client) GenerateCacheKey(
 	for inputArtifactName, inputArtifactList := range inputs.GetArtifacts() {
 		inputArtifactNameList := cachekey.ArtifactNameList{ArtifactNames: make([]string, 0)}
 		for _, artifact := range inputArtifactList.Artifacts {
-			inputArtifactNameList.ArtifactNames = append(inputArtifactNameList.ArtifactNames, artifact.GetName())
+			artifactIdentity := artifact.GetName()
+			if artifact.GetArtifactId() != "" {
+				artifactIdentity = artifact.GetArtifactId()
+			}
+			inputArtifactNameList.ArtifactNames = append(inputArtifactNameList.ArtifactNames, artifactIdentity)
 		}
 		cacheKey.InputArtifactNames[inputArtifactName] = &inputArtifactNameList
 	}
@@ -223,7 +94,59 @@ func (c *client) GenerateCacheKey(
 		Image:    image,
 		CmdArgs:  cmdArgs,
 		PvcNames: pvcNames,
+		Env:      env,
 	}
 
 	return &cacheKey, nil
+}
+
+// AutomaticFingerprint hashes the resolved inputs and container contract.
+// For KFP 2.18 verification, pass a nil pipelineName and set each input
+// artifact's Name to its MLMD ID, leaving ArtifactId unset.
+func AutomaticFingerprint(
+	executorInput *pipelinespec.ExecutorInput,
+	outputs *pipelinespec.ComponentOutputsSpec,
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	pvcNames []string,
+	pipelineName *string,
+) (string, error) {
+	outputParametersTypeMap := make(map[string]string)
+	for outputParamName, outputParamSpec := range outputs.GetParameters() {
+		outputParametersTypeMap[outputParamName] = outputParamSpec.GetParameterType().String()
+	}
+	userCmdArgs := make([]string, 0, len(container.Command)+len(container.Args))
+	userCmdArgs = append(userCmdArgs, container.Command...)
+	userCmdArgs = append(userCmdArgs, container.Args...)
+	// Fold pipeline identity into the fingerprint so namespace-wide cache lookups
+	// do not accidentally reuse results across different pipelines.
+	if pipelineName != nil {
+		userCmdArgs = append(userCmdArgs, fmt.Sprintf("__kfp_pipeline_name=%s", *pipelineName))
+	}
+
+	// Deduplicate PVC names and sort them to ensure consistent fingerprint generation.
+	pvcNamesMap := map[string]struct{}{}
+	for _, pvcName := range pvcNames {
+		pvcNamesMap[pvcName] = struct{}{}
+	}
+
+	sortedPVCNames := make([]string, 0, len(pvcNamesMap))
+	for pvcName := range pvcNamesMap {
+		sortedPVCNames = append(sortedPVCNames, pvcName)
+	}
+	sort.Strings(sortedPVCNames)
+
+	cacheKey, err := GenerateCacheKey(
+		executorInput.GetInputs(),
+		executorInput.GetOutputs(),
+		outputParametersTypeMap,
+		userCmdArgs,
+		container.Image,
+		sortedPVCNames,
+		container.GetEnv(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("failure while generating CacheKey: %w", err)
+	}
+	fingerPrint, err := GenerateFingerPrint(cacheKey)
+	return fingerPrint, err
 }

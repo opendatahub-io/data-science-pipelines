@@ -227,7 +227,7 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 			if e2ePathInSet(e2eTier1PipelinePathSet, pipelineDir, pipelineFile) {
 				continue
 			}
-			It(fmt.Sprintf("Upload %s pipeline", pipelineFile), FlakeAttempts(2), func() {
+			It(fmt.Sprintf("Upload %s pipeline", pipelineFile), Label(E2eCriticalShardForPipeline(pipelineFile)), FlakeAttempts(2), func() {
 				validatePipelineRunSuccess(pipelineFile, pipelineDir, testContext)
 			})
 		}
@@ -352,6 +352,19 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 			if !gpuPipelineFixtureSelected(pipelineFile) {
 				continue
 			}
+			It(fmt.Sprintf("Upload %s pipeline", pipelineFile), FlakeAttempts(2), func() {
+				validatePipelineRunSuccess(pipelineFile, pipelineDir, testContext)
+			})
+		}
+	})
+
+	// Schedule-only NVIDIA GPU check (Kind + FGO fake). Does not assert CUDA/torch.
+	// Filter with --label-filter=gpu-scheduling-check. Without a filter this also
+	// runs and needs a cluster that advertises nvidia.com/gpu (real or FGO fake).
+	Context("GPU scheduling check >", Label(E2eGpuSchedulingCheck), func() {
+		var pipelineDir = "valid/gpu-scheduling"
+		pipelineFiles := testutil.GetListOfFilesInADir(filepath.Join(testutil.GetPipelineFilesDir(), pipelineDir))
+		for _, pipelineFile := range pipelineFiles {
 			It(fmt.Sprintf("Upload %s pipeline", pipelineFile), FlakeAttempts(2), func() {
 				validatePipelineRunSuccess(pipelineFile, pipelineDir, testContext)
 			})

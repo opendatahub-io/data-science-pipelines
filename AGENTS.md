@@ -7,7 +7,7 @@
 
 ### Document metadata
 
-- Last updated: 2026-11-13
+- Last updated: 2026-12-09
 - Scope: KFP master branch (v2 engine), backend (Go), SDK (Python), frontend (React 19)
 
 ### Maintenance (agents and contributors)
@@ -88,6 +88,15 @@
 
 ## Local development setup
 
+- Go modules require Go 1.27.0 and select the Go 1.27.1 toolchain.
+  CI installs this version through `.github/actions/setup-go`; Go builder images,
+  including the backend test image, use matching pinned Go 1.27.1 images.
+  Run `make check-go-version` to verify the modules, builders, and setup action.
+- The API server accepts `--managedPipelinesDir=<directory>` to load
+  `managed-pipelines.json` and its referenced pipeline specs alongside `--sampleconfig`.
+  The default empty value skips managed pipelines.
+- Additional upstream guides are available under `docs/agents/`.
+
 - Always use a `.venv` virtual environment.
 
 ```bash
@@ -146,6 +155,8 @@ For local API server development with additional debugging capabilities:
 
 ```bash
 make -C backend dev-kind-cluster
+# Use PostgreSQL instead of MySQL:
+make -C backend DATABASE=postgres dev-kind-cluster
 ```
 
 This target:
@@ -223,8 +234,8 @@ ginkgo -v ./backend/test/compiler
 # Update compiled workflow goldens when intended
 ginkgo -v ./backend/test/compiler -- -updateCompiledFiles=true
 
-# Auto-create missing goldens (default true); disable with:
-ginkgo -v ./backend/test/compiler -- -createGoldenFiles=false
+# Create missing goldens (default false):
+ginkgo -v ./backend/test/compiler -- -createGoldenFiles=true
 ```
 
 - v2 API integration tests (label-filterable):
@@ -333,7 +344,26 @@ make -C api python && make -C api golang
 
 ### 🚫 NEVER EDIT DIRECTLY (Generated files)
 
+- Pinned MLMD upgrade capture and contract under `backend/src/apiserver/migration/mlmd/testdata/release_218/`
+  - Sources: the paired KFP 2.18.0 and MLMD databases, run API responses, and Workflow snapshots from the fixture pipelines under `backend/src/apiserver/migration/mlmd/fixturetools/`
+  - Capture and regenerate: follow `testdata/release_218/README.md` to run `capture_api.py`, `capture_fixture.sh`, and `build_migration_fixture.py`
+
+- Compiled workflow goldens under `test_data/compiled-workflows/`
+  - Sources: pipeline IR fixtures under `test_data/pipeline_files/valid/` and `test_data/sdk_compiled_pipelines/valid/`
+  - Generate: `ginkgo -v ./backend/test/compiler -- -updateCompiledFiles=true`
+  - The compiler suite maps each fixture's basename to a golden of the same basename; commit newly generated goldens alongside their source fixtures.
+
 The following files are generated; edit their sources and regenerate:
+
+- Backend API clients under `backend/api/{v1beta1,v2beta1}/go_client`, `go_http_client`, and `python_http_client`
+  - Sources: `backend/api/{v1beta1,v2beta1}/*.proto`, Swagger specs, Python client templates, and root `VERSION`
+  - The v2beta1 artifact service is defined by `backend/api/v2beta1/artifact.proto`; the obsolete `artifacts.proto` and its generated outputs were removed.
+  - Generate Go/Swagger: `make -C backend/api generate API_VERSION=v2beta1` (or `v1beta1`)
+  - Generate Python clients: `make -C backend/api generate-kfp-server-api-package API_VERSION=v2beta1` (or `v1beta1`)
+  - Use `USE_PREBUILT_IMAGE=false` to match generated-file CI. After schema changes, include all regenerated tracked outputs, including Python model documentation and tests.
+- Pipeline-spec Go protobufs under `api/v2alpha1/go/`
+  - Sources: `api/v2alpha1/*.proto`
+  - Generate: `make -C api golang`
 
 - `api/v2alpha1/python/kfp/pipeline_spec/pipeline_spec_pb2.py`
   - Source: `api/v2alpha1/pipeline_spec.proto`
@@ -547,14 +577,17 @@ When changing an effect-heavy frontend component, add or run the smallest releva
 
 ### Test matrices and variants (Kubernetes, stores, proxy, cache)
 
-- Kubernetes versions: CI runs a matrix across a low and high supported version, commonly `v1.31.14` and `v1.35.0`.
+- Kubernetes versions: CI runs a matrix across a low and high supported version, commonly `v1.33.12` and `v1.36.1`.
   - Examples: `e2e-test.yml`, `sdk-execution.yml`, `upgrade-test.yml`, `kfp-kubernetes-execution-tests.yml`, `kfp-webhooks.yml`, `api-server-tests.yml`, `compiler-tests.yml`, `legacy-v2-api-integration-tests.yml`, `integration-tests-v1.yml`, and frontend integration in `e2e-test-frontend.yml`.
 - Pipeline store variants (v2 engine): tests run with `database` and `kubernetes` stores, and a dedicated job compiles pipelines to Kubernetes-native manifests.
   - Example: `e2e-test.yml` job "API integration tests v2 - K8s with ${pipeline_store}" and "compile pipelines with Kubernetes".
-- Argo Workflows version matrix for compatibility (where relevant): `e2e-test.yml` exercises `v3.5.14`, `v3.7.3`, and `v4.0.4` across the standard cache/test-label matrix, while `api-server-tests.yml` covers standalone and Kubernetes-native Argo compatibility across the standard matrices (with standalone low-Kubernetes spot lanes per supported Argo version).
+- Argo Workflows version matrix for compatibility (where relevant): `e2e-test.yml` exercises `v3.7.18` and `v4.1.2` across the standard cache/test-label matrix, while `api-server-tests.yml` covers standalone and Kubernetes-native Argo compatibility across the standard matrices (with standalone low-Kubernetes spot lanes per supported Argo version).
 - Proxy / cache toggles: dedicated jobs run with HTTP proxy enabled and with execution cache disabled to validate those modes.
 - Dynamic Resource Allocation (DRA): `e2e-test.yml` has a `dra-check` Kind lane on Kubernetes `v1.34.3`. It installs the DRA example driver and validates static, JSON, and passthrough pod resource claims.
-- The MLflow E2E job and the Kubernetes 1.31 MinIO `E2EEssential` matrix lane are temporarily disabled while their CI setup is repaired.
+- The MLflow E2E job remains disabled while its CI setup is repaired.
+- PostgreSQL CI uses `db_type: pgx` and direct manifest deployment. The ODH deploy wrapper forwards this setting and exports `postgres` as the database service name. PostgreSQL lanes currently exclude unsupported cache-disabled, proxy, and TLS combinations.
+- Automatic E2E runs split critical tests into `E2ECriticalShardA` and `E2ECriticalShardB`; manual dispatch retains the unsharded labels. A separate `gpu-scheduling-check` lane uses the Fake GPU Operator.
+- ODH image-output consumers retain their `needs: build` dependency, operator deployment metadata, and TLS coverage.
 - Artifacts: failing logs and test outputs are uploaded as workflow artifacts for debugging.
 
 ### CI cluster setup and helpers
@@ -565,6 +598,9 @@ When changing an effect-heavy frontend component, add or run the smallest releva
 - `upgrade-test.yml` deploys the initial stable release in legacy mode and asserts that `default-aipipelines` is absent. It then enables the opt-in `enable_modular_architecture` deploy input only for the target deployment. That target handoff applies DSPO's modular AIPipelines fixture, enables `DSPO_ENABLEAIPIPELINESMODULECONTROLLER`, and waits for `default-aipipelines` to report `Ready` and `ProvisioningSucceeded`. The deploy action exports the fixture's platform version, and `UpgradeVerification` compares it to the module status.
 - The `deploy` action deploys optional Squid support, downloads and loads CI-built images, and preloads runtime base images used by test pods and init containers. Squid has a TCP readiness probe on port `3128` and a 120-second deployment availability wait; deployment failures print proxy pod diagnostics with a 10-second timeout per kubectl request.
 - Kind operator deployments always install cert-manager before provisioning the API server and metadata Envoy proxy certificates, including database-backed lanes with `podToPodTLS=false`: DSPO declares their Secret volumes regardless of that flag. Skipping cert-manager produces `no matches for kind "ClusterIssuer"`; missing `ds-pipelines-proxy-tls-*` or `ds-pipelines-envoy-proxy-tls-*` Secrets cause `FailedMount` and deployment timeouts. Database and internal gRPC certificates and database TLS configuration remain conditional on pod-to-pod TLS.
+- The deploy action provisions a Python 3.12 virtual environment for direct deployment pod readiness. The pinned MLMD upgrade lanes ensure GCC is available after cluster setup and before the API-server rehearsal build.
+- The pinned MLMD upgrade jobs in `upgrade-test.yml` exercise both CLI-first and startup-only cutover from the KFP 2.18.0 release. Manual dispatch runs the fixture lanes and can compare a clean run with interruption and resume. The jobs use the regular API image and migration CLI build.
+- Clean, unscaled pinned upgrade lanes exercise the Istio maintenance response across the shutdown and restart. Manual runs can set `mlmd_foreground_write_budget` to qualify write latency during lock contention. The API server image includes the release CLI at `/bin/mlmd-migrate`. Backend presubmit runs MariaDB 10.11 migration tests on default and small-page layouts. It also tests released-schema migration, interrupted task swap recovery, writer fencing, and API startup on MariaDB 10.5.29 using `KFP_MLMD_MARIADB_105_TEST_DSN`.
 - Deployment-helper unit tests: `.venv/bin/python -m unittest discover -s .github/actions/deploy -p 'test_*.py'`. Require `kubectl` on `PATH` for local Kustomize rendering tests; no cluster is needed.
 - The test-image runner requires `util-linux` for a separate suite process group. Parent-only TERM/INT during the suite or normal cleanup publishes the interruption report before bounded process-group shutdown and asynchronous namespace deletion; allow at least 15 seconds of container termination grace. See `backend/test/images/README.md` for shutdown bounds.
 - Operator deployment failures print DSPA conditions, issuer/certificate/request status, Secret names and types, namespace events, and the last 100 cert-manager/controller webhook log lines. Diagnostic commands have bounded timeouts and do not replace the original deployment error or print Secret data.
@@ -592,7 +628,7 @@ When changing an effect-heavy frontend component, add or run the smallest releva
 
 Notes:
 
-- Legacy `kfp-samples.yml` and `periodic.yml` workflows were removed.
+- Legacy `kfp-samples.yml`, `periodic.yml`, `gcpc-modules-tests.yml`, `sdk-component-yaml.yml`, and `trivy.yml` workflows were removed. The downstream `docs-freshness.yml` deletion is retained.
 
 ### Workflow path verification
 
