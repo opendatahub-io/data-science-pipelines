@@ -44,7 +44,10 @@ func shouldFailOnDisconnectedRun(report types.Report, disconnectedCluster bool) 
 		if spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) {
 			continue
 		}
-		if spec.State != types.SpecStateSkipped && spec.State != types.SpecStatePending {
+		switch spec.State {
+		case types.SpecStateSkipped, types.SpecStatePending, types.SpecStateInvalid:
+			// Not executed.
+		default:
 			return false
 		}
 	}

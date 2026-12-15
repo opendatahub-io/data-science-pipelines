@@ -109,6 +109,30 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 			want:                false,
 		},
 		{
+			name: "disconnected cluster with a failed spec counts as executed",
+			report: types.Report{SpecReports: []types.SpecReport{
+				specWithState(types.SpecStateFailed),
+			}},
+			disconnectedCluster: true,
+			want:                false,
+		},
+		{
+			name: "disconnected cluster with an interrupted spec counts as executed",
+			report: types.Report{SpecReports: []types.SpecReport{
+				specWithState(types.SpecStateInterrupted),
+			}},
+			disconnectedCluster: true,
+			want:                false,
+		},
+		{
+			name: "disconnected cluster with an invalid-state spec is not executed",
+			report: types.Report{SpecReports: []types.SpecReport{
+				specWithState(types.SpecStateInvalid),
+			}},
+			disconnectedCluster: true,
+			want:                true,
+		},
+		{
 			name: "disconnected cluster with only suite-level nodes fails",
 			report: types.Report{SpecReports: []types.SpecReport{
 				suiteLevelNode,
