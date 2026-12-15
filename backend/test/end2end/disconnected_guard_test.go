@@ -1,6 +1,7 @@
 package end2end
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/test/constants"
@@ -72,10 +73,6 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 	specWithState := func(state types.SpecState) types.SpecReport {
 		return types.SpecReport{State: state}
 	}
-	suiteLevelNode := types.SpecReport{
-		LeafNodeType: types.NodeTypeBeforeSuite,
-		State:        types.SpecStatePassed,
-	}
 	testCases := []struct {
 		name                string
 		report              types.Report
@@ -92,7 +89,7 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 		},
 		{
 			name: "disconnected cluster with all specs skipped fails",
-			report: types.Report{SpecReports: []types.SpecReport{
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
 				specWithState(types.SpecStateSkipped),
 				specWithState(types.SpecStateSkipped),
 			}},
@@ -101,7 +98,7 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 		},
 		{
 			name: "disconnected cluster with one executed spec passes",
-			report: types.Report{SpecReports: []types.SpecReport{
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
 				specWithState(types.SpecStateSkipped),
 				specWithState(types.SpecStatePassed),
 			}},
@@ -125,8 +122,16 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 			want:                false,
 		},
 		{
-			name: "disconnected cluster with an invalid-state spec is not executed",
+			name: "disconnected run interrupted before any spec ran stays silent",
 			report: types.Report{SpecReports: []types.SpecReport{
+				specWithState(types.SpecStateSkipped),
+			}},
+			disconnectedCluster: true,
+			want:                false,
+		},
+		{
+			name: "disconnected cluster with an invalid-state spec is not executed",
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
 				specWithState(types.SpecStateInvalid),
 			}},
 			disconnectedCluster: true,
@@ -134,15 +139,18 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 		},
 		{
 			name: "disconnected cluster with only suite-level nodes fails",
-			report: types.Report{SpecReports: []types.SpecReport{
-				suiteLevelNode,
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
+				{
+					LeafNodeType: types.NodeTypeBeforeSuite,
+					State:        types.SpecStatePassed,
+				},
 			}},
 			disconnectedCluster: true,
 			want:                true,
 		},
 		{
 			name: "disconnected cluster with pending-only specs fails",
-			report: types.Report{SpecReports: []types.SpecReport{
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
 				specWithState(types.SpecStatePending),
 			}},
 			disconnectedCluster: true,
@@ -150,7 +158,7 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 		},
 		{
 			name:                "disconnected cluster with no specs fails",
-			report:              types.Report{},
+			report:              types.Report{SuiteSucceeded: true},
 			disconnectedCluster: true,
 			want:                true,
 		},
@@ -163,5 +171,47 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 					len(testCase.report.SpecReports), testCase.disconnectedCluster, got, testCase.want)
 			}
 		})
+	}
+}
+
+func TestShouldFailOnDisconnectedRunIgnoresAllSuiteLevelNodes(t *testing.T) {
+	for bit := 0; bit < 32; bit++ {
+		nodeType := types.NodeType(1 << uint(bit))
+		if !nodeType.Is(types.NodeTypesForSuiteLevelNodes) {
+			continue
+		}
+		report := types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
+			{LeafNodeType: nodeType, State: types.SpecStatePassed},
+		}}
+		if !shouldFailOnDisconnectedRun(report, true) {
+			t.Errorf("suite-level node type %v must not count as an executed spec", nodeType)
+		}
+	}
+}
+
+func TestDisconnectedSkipMessage(t *testing.T) {
+	message := disconnectedSkipMessage()
+	if !strings.Contains(message, constants.FilteredTests) {
+		t.Errorf("disconnectedSkipMessage() = %q, want it to contain %q so the JUnit filter reporter drops guard skips",
+			message, constants.FilteredTests)
+	}
+	if !strings.Contains(message, "disconnected") {
+		t.Errorf("disconnectedSkipMessage() = %q, want it to explain the air-gap skip", message)
+	}
+}
+
+func TestDisconnectedGuardFailureSpecReport(t *testing.T) {
+	spec := disconnectedGuardFailureSpecReport()
+	if spec.State != types.SpecStateFailed {
+		t.Errorf("disconnectedGuardFailureSpecReport().State = %v, want %v", spec.State, types.SpecStateFailed)
+	}
+	if spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) {
+		t.Error("disconnectedGuardFailureSpecReport() must be spec-shaped, not a suite-level node, so it survives the JUnit filter reporter")
+	}
+	if spec.Failure.Message == "" {
+		t.Error("disconnectedGuardFailureSpecReport() must carry a failure message")
+	}
+	if spec.FullText() == "" {
+		t.Error("disconnectedGuardFailureSpecReport() must carry spec text so JUnit renders a named testcase")
 	}
 }

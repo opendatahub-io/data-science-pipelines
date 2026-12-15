@@ -150,7 +150,7 @@ var _ = BeforeEach(func() {
 	// node makes the ordering deterministic instead of relying on Go file
 	// initialization order across separate BeforeEach registrations.
 	if shouldSkipOnDisconnected(CurrentSpecReport().Labels(), *config.DisconnectedCluster) {
-		Skip("air-gapped cluster: spec is not labeled 'disconnected'")
+		Skip(disconnectedSkipMessage())
 	}
 
 	// Create Experiment so that we can use it to associate pipeline runs with
@@ -171,17 +171,12 @@ var _ = ReportAfterEach(func(specReport types.SpecReport) {
 	}
 })
 
-// Fail the run when the disconnected guard skipped every selected spec, so an
-// air-gapped lane cannot exit 0 without testing anything (ginkgo's
-// --fail-on-empty only covers filters that select zero specs).
-var _ = ReportAfterSuite("Fail disconnected runs with no executed specs", func(report Report) {
-	if shouldFailOnDisconnectedRun(report, *config.DisconnectedCluster) {
-		Fail("air-gapped cluster: no spec was executed (all selected specs were skipped or pending); " +
-			"pass a label filter that matches specs labeled 'disconnected', for example smoke")
-	}
-})
-
-// Custom reporter to filter out skipped tests
+// Custom reporter to filter out skipped tests, then fail the run when the
+// disconnected guard skipped every selected spec, so an air-gapped lane
+// cannot exit 0 without testing anything. The failure is appended as a
+// spec-shaped entry so the published reports carry the failure reason
+// (ginkgo's --fail-on-empty only covers selections with no runnable specs,
+// not specs that skip at runtime).
 var _ = ReportAfterSuite("Generate filtered JUnit report", func(report Report) {
 	filtered := report
 	filteredSpecs := make([]types.SpecReport, 0, len(report.SpecReports))
@@ -194,6 +189,10 @@ var _ = ReportAfterSuite("Generate filtered JUnit report", func(report Report) {
 		}
 		filteredSpecs = append(filteredSpecs, spec)
 	}
+	guardFailed := shouldFailOnDisconnectedRun(report, *config.DisconnectedCluster)
+	if guardFailed {
+		filteredSpecs = append(filteredSpecs, disconnectedGuardFailureSpecReport())
+	}
 	filtered.SpecReports = filteredSpecs
 
 	junitPath := filepath.Join(*config.ReportOutputDir, junitReportFilename)
@@ -203,6 +202,10 @@ var _ = ReportAfterSuite("Generate filtered JUnit report", func(report Report) {
 	jsonPath := filepath.Join(*config.ReportOutputDir, jsonReportFilename)
 	err = reporters.GenerateJSONReport(filtered, jsonPath)
 	Expect(err).NotTo(HaveOccurred(), "Failed to generate filtered JSON report")
+
+	if guardFailed {
+		Fail(disconnectedGuardFailureSpecReport().Failure.Message)
+	}
 })
 
 func TestAPIs(t *testing.T) {
