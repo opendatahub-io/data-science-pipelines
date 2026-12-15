@@ -192,6 +192,9 @@ var _ = ReportAfterSuite("Generate filtered JUnit report", func(report Report) {
 	guardFailed := shouldFailOnDisconnectedRun(report, *config.DisconnectedCluster)
 	if guardFailed {
 		filteredSpecs = append(filteredSpecs, disconnectedGuardFailureSpecReport())
+		// The published suite status must agree with the failure the run is
+		// about to report via Fail below.
+		filtered.SuiteSucceeded = false
 	}
 	filtered.SpecReports = filteredSpecs
 
