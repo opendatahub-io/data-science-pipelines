@@ -171,6 +171,16 @@ var _ = ReportAfterEach(func(specReport types.SpecReport) {
 	}
 })
 
+// Fail the run when the disconnected guard skipped every selected spec, so an
+// air-gapped lane cannot exit 0 without testing anything (ginkgo's
+// --fail-on-empty only covers filters that select zero specs).
+var _ = ReportAfterSuite("Fail disconnected runs with no executed specs", func(report Report) {
+	if shouldFailOnDisconnectedRun(report, *config.DisconnectedCluster) {
+		Fail("air-gapped cluster: no spec was executed (all selected specs were skipped or pending); " +
+			"pass a label filter that matches specs labeled 'disconnected', for example smoke")
+	}
+})
+
 // Custom reporter to filter out skipped tests
 var _ = ReportAfterSuite("Generate filtered JUnit report", func(report Report) {
 	filtered := report
