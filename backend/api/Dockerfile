@@ -38,7 +38,7 @@ ENV GOOGLEAPIS_COMMIT=68d5196a529174df97c28c70622ffc1c3721815f
 # Generating GO Code. These versions should be identical to the
 # runtime Go packages (in the project go.mod)
 ENV PROTOC_GEN_GO_GRPC=v1.5.1
-ENV PROTOBUF_GO=v1.36.11
+ENV PROTOBUF_GO=v1.36.12
 
 # Install protoc.
 RUN apt-get update -y && apt-get install -y jq sed unzip
