@@ -81,7 +81,7 @@ func TestShouldFailOnDisconnectedRun(t *testing.T) {
 	}{
 		{
 			name: "connected cluster never fails",
-			report: types.Report{SpecReports: []types.SpecReport{
+			report: types.Report{SuiteSucceeded: true, SpecReports: []types.SpecReport{
 				specWithState(types.SpecStateSkipped),
 			}},
 			disconnectedCluster: false,
