@@ -3,8 +3,10 @@ package mlflow
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
+	"github.com/golang/glog"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	commonmlflow "github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
 	"github.com/spf13/viper"
@@ -13,7 +15,15 @@ import (
 const (
 	mlflowRunID     = "MLFLOW_RUN_ID"
 	kfpMLflowConfig = "KFP_MLFLOW_CONFIG"
+	// driverCABundlePathDefault is the file the Argo compiler mounts for
+	// CABUNDLE_CONFIGMAP_NAME / CABUNDLE_SECRET_NAME. It matches
+	// apiserver/common.CustomCaCertPath.
+	driverCABundlePathDefault = "/kfp/certs/ca.crt"
 )
+
+// driverCABundlePath is the pipeline CA mount used when KFP_MLFLOW_CONFIG
+// does not carry a bundle path. Tests replace it.
+var driverCABundlePath = driverCABundlePathDefault
 
 func GetStringConfig(configName string) string {
 	return viper.GetString(configName)
@@ -59,12 +69,37 @@ func ParseKfpMLflowRuntimeConfig() (*commonmlflow.MLflowRuntimeConfig, error) {
 	if !commonmlflow.IsSupportedAuthType(cfg.AuthType) {
 		return nil, fmt.Errorf("unsupported auth type: %s", cfg.AuthType)
 	}
-	// Only InsecureSkipVerify is propagated from the API server. Driver/launcher CA trust is configured
-	// separately (e.g., cluster-wide trusted CA injection).
+	// The API server omits the CA bundle path: that file is on the API server,
+	// not on the task pod. The compiler mounts the same bundle for the driver
+	// and launcher at driverCABundlePath. Without it, the task MLflow client
+	// rejects the in-cluster certificate and user env vars are skipped.
+	caBundlePath := ""
+	if cfg.TLS != nil {
+		caBundlePath = cfg.TLS.CABundlePath
+	}
+	if caBundlePath == "" {
+		caBundlePath = mountedDriverCABundle()
+		if caBundlePath != "" {
+			glog.Infof("Using mounted pipeline CA bundle for MLflow TLS: %s", caBundlePath)
+		}
+	}
 	cfg.TLS = &commonplugins.TLSConfig{
 		InsecureSkipVerify: cfg.InsecureSkipVerify,
+		CABundlePath:       caBundlePath,
 	}
 	return &cfg, nil
+}
+
+// mountedDriverCABundle returns the compiler-mounted CA file when it exists.
+func mountedDriverCABundle() string {
+	if driverCABundlePath == "" {
+		return ""
+	}
+	info, err := os.Stat(driverCABundlePath)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	return driverCABundlePath
 }
 
 // IsEnabled reports whether the env var for the MLflow runtime config is present,
