@@ -2,6 +2,8 @@ package mlflow
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/golang/glog"
@@ -10,6 +12,13 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 )
+
+func withDriverCABundle(t *testing.T, path string) {
+	t.Helper()
+	original := driverCABundlePath
+	driverCABundlePath = path
+	t.Cleanup(func() { driverCABundlePath = original })
+}
 
 func setRuntimeCfg(runtimeCfg commonmlflow.MLflowRuntimeConfig) {
 	data, err := json.Marshal(runtimeCfg)
@@ -28,6 +37,7 @@ func TestExecutionStateToMLflowTerminalStatus(t *testing.T) {
 }
 
 func TestParseKfpMLflowRuntimeConfig_Success(t *testing.T) {
+	withDriverCABundle(t, filepath.Join(t.TempDir(), "missing.crt"))
 	cfg := commonmlflow.MLflowRuntimeConfig{
 		Endpoint:     "http://localhost",
 		ParentRunID:  "test-parent-run-id",
@@ -56,6 +66,46 @@ func TestParseKfpMLflowRuntimeConfig_Success(t *testing.T) {
 	assert.NotNil(t, runtimeCfg)
 	assert.Equal(t, expectedCfg, runtimeCfg)
 	assert.NoError(t, err)
+}
+
+func TestParseKfpMLflowRuntimeConfig_UsesMountedDriverCA(t *testing.T) {
+	caPath := filepath.Join(t.TempDir(), "ca.crt")
+	assert.NoError(t, os.WriteFile(caPath, []byte("cert"), 0o644))
+	withDriverCABundle(t, caPath)
+
+	setRuntimeCfg(commonmlflow.MLflowRuntimeConfig{
+		Endpoint:     "https://mlflow.example",
+		ParentRunID:  "test-parent-run-id",
+		ExperimentID: "test-exp",
+		AuthType:     "kubernetes",
+		Timeout:      "10s",
+	})
+	runtimeCfg, err := ParseKfpMLflowRuntimeConfig()
+
+	assert.NoError(t, err)
+	assert.Equal(t, caPath, runtimeCfg.TLS.CABundlePath)
+	assert.False(t, runtimeCfg.TLS.InsecureSkipVerify)
+}
+
+func TestParseKfpMLflowRuntimeConfig_KeepsExplicitCABundlePath(t *testing.T) {
+	mounted := filepath.Join(t.TempDir(), "mounted.crt")
+	assert.NoError(t, os.WriteFile(mounted, []byte("cert"), 0o644))
+	withDriverCABundle(t, mounted)
+
+	setRuntimeCfg(commonmlflow.MLflowRuntimeConfig{
+		Endpoint:     "https://mlflow.example",
+		ParentRunID:  "test-parent-run-id",
+		ExperimentID: "test-exp",
+		AuthType:     "kubernetes",
+		Timeout:      "10s",
+		TLS: &commonplugins.TLSConfig{
+			CABundlePath: "/etc/mlflow/ca.crt",
+		},
+	})
+	runtimeCfg, err := ParseKfpMLflowRuntimeConfig()
+
+	assert.NoError(t, err)
+	assert.Equal(t, "/etc/mlflow/ca.crt", runtimeCfg.TLS.CABundlePath)
 }
 
 func TestParseKfpMLflowRuntimeConfig_NoEnvVar_Failure(t *testing.T) {
