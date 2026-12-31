@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v7
       - uses: ./.github/actions/setup-go
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.10
           args: --new --new-from-merge-base=origin/${{ github.base_ref || github.ref_name }}
